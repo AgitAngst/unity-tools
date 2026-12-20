@@ -193,7 +193,9 @@ namespace UnityTools.SceneOptimization
             public string toolVersion = "";
             public bool interrupted;
             public bool headset;
-            // Dropped frames are unverified until a real headset confirms the counter semantics (3.1.0).
+            // Dropped frames are unverified until a real headset confirms the counter semantics (3.1.0);
+            // droppedAvailable is false when no XR reading exists at all (3.1.1) — points then carry -1, not 0.
+            public bool droppedAvailable;
             public bool droppedUnverified;
             public int frames;
             public int warmup;
@@ -582,7 +584,8 @@ namespace UnityTools.SceneOptimization
                 toolVersion = tour.toolVersion,
                 interrupted = tour.interrupted,
                 headset = tour.headset,
-                droppedUnverified = !TourMath.DroppedVerified,
+                droppedAvailable = TourMath.DroppedKnown(tour),
+                droppedUnverified = TourMath.DroppedKnown(tour) && !TourMath.DroppedVerified,
                 frames = tour.frames,
                 warmup = tour.warmup,
                 directions = tour.directions,

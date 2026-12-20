@@ -46,8 +46,9 @@ eyes (the field of view of the target headset — 110° vertical and aspect 0.9 
 116° and 1 for the Vive Pro 2 and the Vive Pro 2 Wireless —, near plane 0.05, far plane of the scene VR camera
 or 1000) and, when a VR camera exists, its culling mask and per-layer cull distances. When no suitable VR camera
 is found the tool SHALL warn on the Viewpoints tab and in the report provenance that the estimate assumes all
-layers and the default far plane, instead of silently changing the numbers. A renderer SHALL count when it is
-active and its bounds intersect the frustum. A LOD group SHALL show the level Unity would pick from the group
+layers and the default far plane, instead of silently changing the numbers. The audit run and the estimate SHALL work in Edit Mode without a headset,
+SteamVR, Play Mode or the test package, on the current scene and on manual viewpoints. A renderer SHALL count when it is
+active and its bounds intersect the frustum; a renderer that belongs to a LOD group SHALL be collected while its GameObject is active in the hierarchy even when the editor or SceneView has switched it off (`enabled` false), because the LOD model below — not the SceneView state — decides its level, while renderers disabled outside a LOD group and inactive GameObjects SHALL stay excluded. A LOD group SHALL show the level Unity would pick from the group
 size and scale, the distance to its reference point, the field of view, `QualitySettings.lodBias` and
 `maximumLODLevel`, and nothing below its last transition. Per direction the tool SHALL compute triangles of
 the visible meshes, draw calls (material slots, one per particle, line and sprite renderer, extra pixel light
@@ -83,6 +84,11 @@ previous estimate and write nothing.
 #### Scenario: No VR camera
 - **WHEN** the scenes have no enabled stereo camera and the user estimates viewpoints
 - **THEN** the tab warns that the estimate assumes all layers and a 1000 m far plane, and the warning is stored with the estimate
+
+#### Scenario: Editor-switched-off LOD renderer still counted by distance
+- **WHEN** in Edit Mode a LOD group's LOD1 renderer is switched off by the editor/SceneView
+- **AND** a manual viewpoint stands where the group's screen height picks LOD1
+- **THEN** the estimate counts only the LOD1 renderers (not the switched-off state, not LOD0), with no headset, SteamVR or Play Mode involved
 
 #### Scenario: Own prefab collider does not hide itself
 - **WHEN** a prefab carries its collider on its root and the renderer on a child, with "Account for walls" on

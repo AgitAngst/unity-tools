@@ -3,6 +3,28 @@
 Detailed history of the SceneOptimizationAuditor utility. Newest first. The build number (the fourth
 component of the version shown in the window) is the repository commit count at that commit.
 
+## 3.1.1 — headset-free checks straight from the editor
+
+- The installed auditor now says the no-headset path out loud (Viewpoints intro and the "Estimate" tooltip,
+  RU/EN): open the scene, `Tools → VR Scene Optimization Audit`, run the audit; for viewpoints use
+  "Add From Here" and "Estimate" — all in Edit Mode, with no headset, SteamVR, Play Mode or test package.
+  The Play Mode tour stays as an optional real-frame measurement; the existing estimate is reused, not duplicated.
+- LOD collection (hypothesis 5.1, closed without a headset): renderers of a LOD group on an active GameObject
+  are collected even when the editor/SceneView has switched them off; the estimator's own LOD model by
+  viewpoint distance decides the level. Renderers disabled outside a LOD group and inactive objects stay
+  excluded, and the diagnostics no longer report editor-switched LOD renderers as inactive. Verified in batch
+  Edit Mode with editor-switched-off LOD1/LOD2 renderers and by a separate GUI test-editor SceneView
+  near/far + repaint run (`scripts\run-lod-sceneview.ps1`, test project only), where the SceneView changed
+  the visible LODs while the estimate kept counting its own level at both viewpoint positions.
+- Dropped frames without XR (hypothesis 5.4, no manual headset check required): with no active XR device
+  (or no runtime reading) dropped frames are explicitly "no data" — −1 in the points file and the JSON
+  export with `droppedAvailable: false`, "— (no data)" in the tour table — never 0 and never synthesised,
+  and unknown readings do not influence the worst direction, the slow verdict or the level. Readings taken
+  from a real runtime keep the "(unverified)" label and `droppedUnverified: true` until the counter
+  semantics (cumulative or per frame) are confirmed; no physical headset check is claimed.
+- Docs: the utility page, the user guide, `docs/ui-guideline.md`, `TESTPLAN.md`, `HANDOFF.md` and the project
+  `CLAUDE.md` now carry the durable rule that checks work without a headset, straight from the editor.
+
 ## 3.1.0 — viewpoint directions, one walls mode, provenance, load diagnostics
 
 ### Manual viewpoints: full direction, direction modes, explicit estimate camera

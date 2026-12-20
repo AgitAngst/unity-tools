@@ -23,10 +23,10 @@ namespace UnityTools.SceneOptimization
             // Viewpoints tab.
             Add("ui.tab.viewpoints", "Viewpoints", "Точки обзора");
             Add("ui.vp.intro",
-                "What the player sees from where they stand: 8 directions 45° apart, the LOD level Unity would pick, triangles, draw calls and the share of the screen under transparent objects. An upper estimate — no batching, occlusion culling or shader cost. The scene is not changed.",
-                "Что видно из мест, где бывает игрок: 8 направлений через 45°, уровень LOD — как выбирает Unity, треугольники, draw calls и доля экрана под прозрачным. Это оценка сверху — без батчинга, occlusion culling и стоимости шейдеров. Сцена не меняется.");
+                "What the player sees from where they stand: 8 directions 45° apart, the LOD level Unity would pick, triangles, draw calls and the share of the screen under transparent objects. An upper estimate — no batching, occlusion culling or shader cost. The scene is not changed. Works right in Edit Mode: no headset, SteamVR or Play Mode is needed for the audit or this estimate — \"Add From Here\" puts a manual viewpoint at the Scene view camera, \"Estimate\" numbers it at once (the Play Mode tour is optional).",
+                "Что видно из мест, где бывает игрок: 8 направлений через 45°, уровень LOD — как выбирает Unity, треугольники, draw calls и доля экрана под прозрачным. Это оценка сверху — без батчинга, occlusion culling и стоимости шейдеров. Сцена не меняется. Работает прямо в Edit Mode: ни шлем, ни SteamVR, ни Play Mode для аудита и этой оценки не нужны — «Добавить отсюда» ставит ручную точку в камеру Scene view, «Оценить» сразу даёт числа (замер в Play Mode — по желанию).");
             Add("ui.vp.estimate", "Estimate", "Оценить");
-            Add("ui.vp.estimate.tip", "Estimates every viewpoint. Nothing in the scene is changed.", "Оценивает все точки. Сцена не меняется.");
+            Add("ui.vp.estimate.tip", "Estimates every viewpoint in Edit Mode — no headset or Play Mode needed. Nothing in the scene is changed.", "Оценивает все точки в Edit Mode — шлем и Play Mode не нужны. Сцена не меняется.");
             Add("ui.vp.place", "Place Viewpoints", "Расставить точки");
             Add("ui.vp.place.tip", "Places viewpoints by the NavMesh, SteamVR teleports, scene cameras or rays down. Manual viewpoints stay.",
                 "Расставляет точки по NavMesh, телепортам SteamVR, камерам сцены или лучом вниз. Ручные точки остаются.");
@@ -187,6 +187,7 @@ namespace UnityTools.SceneOptimization
             Add("ui.vp.reco.shadow", "stop casting shadows", "выключить тени");
             Add("ui.vp.reco.transparent", "make opaque or smaller", "сделать непрозрачным или меньше");
             Add("ui.vp.dropped.unverified", "(unverified)", "(непроверено)");
+            Add("ui.vp.dropped.noData", "(no data)", "(нет данных)");
 
             // Tour in Play Mode.
             Add("ui.vp.measure", "Measure in Play Mode", "Замерить в Play Mode");
@@ -230,7 +231,7 @@ namespace UnityTools.SceneOptimization
                 "Время GPU, мс: со шлемом — от XR-рантайма, без него (или если рантайм не дал) — из frame timing; «—», если неизвестно.");
             Add("ui.vp.col.dropped", "Dropped", "Пропущено");
             Add("ui.vp.col.dropped.short", "Drop.", "Проп.");
-            Add("ui.vp.col.dropped.tip", "Frames the compositor dropped while measuring (headset only).", "Кадры, которые композитор пропустил за замер (только со шлемом).");
+            Add("ui.vp.col.dropped.tip", "Frames the compositor dropped while measuring (headset only). \"—\" means no XR data was taken — not zero; it does not affect the level.", "Кадры, которые композитор пропустил за замер (только со шлемом). «—» — данных от XR нет, это не ноль; на уровень не влияет.");
             Add("ui.vp.col.setpass", "SetPass", "SetPass");
             Add("ui.vp.col.setpass.tip", "Average SetPass calls.", "Среднее число SetPass calls.");
             Add("ui.vp.col.dc.short", "DC", "DC");
@@ -247,8 +248,8 @@ namespace UnityTools.SceneOptimization
             Add("ui.vp.cmp.note", "The measurement has batching, instancing and occlusion culling; the estimate is an upper bound without them.",
                 "Замер — с батчингом, instancing и occlusion culling; оценка — верхняя граница без них.");
             Add("ui.vp.tour.footer",
-                "A measurement in the editor is a guide; final numbers come from the profiler on a Development Build. With the headset the frame stays at 1000 / refresh rate, so the worst direction is picked by dropped frames, then by the larger of CPU and GPU.",
-                "Замер в редакторе — ориентир; итоговые цифры — профайлер на Development Build. Со шлемом кадр держится на 1000 / частота, поэтому худшее направление выбирается по пропущенным кадрам, затем по большему из CPU и GPU.");
+                "A measurement in the editor is a guide; final numbers come from the profiler on a Development Build. With the headset the frame stays at 1000 / refresh rate, so the worst direction is picked by dropped frames, then by the larger of CPU and GPU. Without XR data the Dropped column shows \"—\" (no data) and does not affect the level.",
+                "Замер в редакторе — ориентир; итоговые цифры — профайлер на Development Build. Со шлемом кадр держится на 1000 / частота, поэтому худшее направление выбирается по пропущенным кадрам, затем по большему из CPU и GPU. Без данных XR колонка «Пропущено» показывает «—» (нет данных) и на уровень не влияет.");
             Add("ui.vp.min", "{0} min", "{0} мин");
             Add("ui.vp.minsec", "{0} min {1} s", "{0} мин {1} с");
             Add("ui.vp.sec", "{0} s", "{0} с");

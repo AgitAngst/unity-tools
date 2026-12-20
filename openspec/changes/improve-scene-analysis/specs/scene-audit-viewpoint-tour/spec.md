@@ -36,3 +36,18 @@ settled fact.
 #### Scenario: Unverified source
 - **WHEN** no headset verification exists for the runtime in use
 - **THEN** the tour table marks the dropped-frames column as unverified
+
+### Requirement: No XR data is explicit and inert
+When no XR device is active (or the runtime gives no reading) dropped frames SHALL be explicitly "no data"
+(−1 in the points file and the report, "—" on the tab), never 0 and never synthesised. Unknown readings
+SHALL NOT influence the worst direction, the slow verdict or the level; with no XR data they SHALL be
+decided by frame/CPU/GPU time alone. The tour SHALL remain optional: the Edit Mode audit and estimate
+SHALL NOT depend on it.
+
+#### Scenario: No XR device
+- **WHEN** the tour runs with no active XR device
+- **THEN** every direction records dropped = −1 ("no data", not 0), the table shows "—" with the no-data label, and the worst direction and level come from frame/CPU/GPU time alone
+
+#### Scenario: Unknown counter does not pick the worst
+- **WHEN** with the headset one direction has dropped = −1 (unknown) and a slower CPU/GPU cost than another with dropped = 0
+- **THEN** the unknown direction is not ranked below the known one by its −1; the cost decides unless both readings are known

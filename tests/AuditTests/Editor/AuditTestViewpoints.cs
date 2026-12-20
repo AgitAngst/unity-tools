@@ -441,6 +441,19 @@ namespace AuditTestsEditor
             Check(TourMath.DroppedFromReadings(new[] { 104, 105, 107 }, true) == 3, "cumulative dropped counter: 104 to 107 over the direction is 3");
             Check(TourMath.DroppedFromReadings(new[] { 1, 2, 0 }, false) == 3, "per-frame dropped values sum");
             Check(!TourMath.DroppedVerified, "dropped frames stay unverified until a headset check");
+            // 3.1.1 (task 5.4): no XR data is explicit and inert — an unknown (-1) dropped count must not
+            // lose to a known 0, must not by itself be slow or set a level, and the tour knows it has none.
+            var unknownBusy = new DirectionMeasure { frameMs = 11.1f, cpuMs = 4f, gpuMs = 10.5f, dropped = -1 };
+            var knownZero = new DirectionMeasure { frameMs = 11.1f, cpuMs = 4f, gpuMs = 6f, dropped = 0 };
+            Check(TourMath.WorstOf(new List<DirectionMeasure> { knownZero, unknownBusy }, true) == 1,
+                "unknown dropped (-1, no XR data) does not rank below a known 0: the CPU/GPU cost decides");
+            var unknownCalm = new DirectionMeasure { frameMs = 11.1f, cpuMs = 4f, gpuMs = 6f, dropped = -1 };
+            Check(!TourMath.IsSlow(unknownCalm, true, b) && TourMath.LevelOf(unknownCalm, true, b) == null,
+                "no XR data: unknown dropped is not slow and sets no level on its own");
+            var noDataTour = new TourMeasure { headset = false, points = new List<PointMeasure> { new PointMeasure { directions = new List<DirectionMeasure> { unknownCalm } } } };
+            var dataTour = new TourMeasure { headset = true, points = new List<PointMeasure> { new PointMeasure { directions = new List<DirectionMeasure> { knownZero } } } };
+            Check(!TourMath.DroppedKnown(noDataTour) && TourMath.DroppedKnown(dataTour),
+                "a tour knows whether any real dropped reading exists (no XR: none, not a synthesised 0)");
 
             var cam = new GameObject("Cam31").AddComponent<Camera>().transform;
             TourMath.Place(cam, cam, new Vector3(1f, 2f, 3f), 270f, -40f);
@@ -474,6 +487,7 @@ namespace AuditTestsEditor
         {
             OldFile31();
             Pitch31();
+            LodEditor31();
             WallsPrefab31();
             ZoneFrame31();
             PartialAndCancel31();
@@ -556,6 +570,60 @@ namespace AuditTestsEditor
             log.AppendLine("info: scene B diagnostics counted " + diagB.countedItems);
             Check(diagB.countedItems == 1, "diagnostics without a shared collection collects the current scene, not the previous run's cache");
             UnityEngine.Object.DestroyImmediate(set);
+        }
+
+        // 3.1.1 (task 5.1): in Edit Mode a SceneView can switch LOD renderers off; the estimate must still
+        // count the level its own model picks for the viewpoint — no headset, SteamVR or Play Mode involved.
+        // A renderer disabled outside a LOD group stays excluded and is the only "inactive" diagnostic.
+        static void LodEditor31()
+        {
+            NewScene("Viewpoints31-LodEditor");
+            var root = new GameObject("Lod");
+            var l0 = MeshObject("L0", AuditTestAssets.Grid30k, Vector3.zero, AuditTestAssets.Plain);
+            var l1 = MeshObject("L1", AuditTestAssets.Grid12k, Vector3.zero, AuditTestAssets.Plain);
+            var l2 = Box("L2", Vector3.zero, Vector3.one, AuditTestAssets.Plain, false);
+            foreach (var go in new[] { l0, l1, l2 }) go.transform.SetParent(root.transform, false);
+            var group = root.AddComponent<LODGroup>();
+            group.SetLODs(new[]
+            {
+                new LOD(0.5f, new Renderer[] { l0.GetComponent<Renderer>() }),
+                new LOD(0.2f, new Renderer[] { l1.GetComponent<Renderer>() }),
+                new LOD(0.05f, new Renderer[] { l2.GetComponent<Renderer>() })
+            });
+            group.size = 2f;
+            float bias = QualitySnapshot.Capture().lodBias;
+            float tan = Mathf.Tan(VRBudgets.FindHeadset("VivePro").fieldOfView * 0.5f * Mathf.Deg2Rad);
+            float DistanceFor(float height) { return group.size * bias / (height * 2f * tan); }
+            float far = DistanceFor(0.3f);
+            root.transform.position = new Vector3(0f, 1.7f, far) - group.localReferencePoint;
+            // The editor/SceneView state: LOD1 and LOD2 off, LOD0 on; plus a disabled standalone grid in view.
+            l1.GetComponent<Renderer>().enabled = false;
+            l2.GetComponent<Renderer>().enabled = false;
+            var solo = MeshObject("SoloDisabled", AuditTestAssets.Grid12k, new Vector3(0f, 1.7f, far), AuditTestAssets.Plain);
+            solo.GetComponent<Renderer>().enabled = false;
+            EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene());
+
+            var atLod1 = Estimated(new Vector3(0f, 1.7f, 0f));
+            var p1 = atLod1.points[0];
+            log.AppendLine("info: editor-off LOD1 at height 0.3: tris " + p1.directions[0].tris);
+            Check(p1.directions[0].tris == 12000,
+                "editor-switched-off LOD1 is counted at screen height 0.3 in Edit Mode without a headset (LOD0, LOD2 and the disabled solo are not)");
+            Check(!l1.GetComponent<Renderer>().enabled && !solo.GetComponent<Renderer>().enabled,
+                "the estimate does not switch the scene's renderers back on");
+            var diag = ViewpointEstimator.Diagnostics(p1, 0, ViveProBudgets(), false, null);
+            Check(diag.exclInactive == 1 && diag.countedItems == 1 && diag.counted.Sum(e => e.tris) == 12000,
+                "diagnostics: only the disabled solo is inactive; the editor-off LOD1 renderer is counted, not inactive (inactive " + diag.exclInactive + ", counted " + diag.countedItems + ")");
+            UnityEngine.Object.DestroyImmediate(atLod1);
+
+            var atLod0 = Estimated(new Vector3(0f, 1.7f, far - DistanceFor(0.8f)));
+            Check(atLod0.points[0].directions[0].tris == 30000,
+                "near viewpoint counts LOD0 (30 000) even though the editor switched LOD1/LOD2 off");
+            UnityEngine.Object.DestroyImmediate(atLod0);
+
+            var atCull = Estimated(new Vector3(0f, 1.7f, far - DistanceFor(0.02f)));
+            Check(atCull.points[0].directions[0].tris == 0,
+                "below the last transition the group is culled: nothing counted, no false LOD0");
+            UnityEngine.Object.DestroyImmediate(atCull);
         }
 
         static void WallsPrefab31()

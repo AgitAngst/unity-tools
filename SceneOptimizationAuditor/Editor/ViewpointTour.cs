@@ -265,8 +265,17 @@ namespace UnityTools.SceneOptimization
         static bool Worse(DirectionMeasure a, DirectionMeasure b, bool headset)
         {
             if (!headset) return a.frameMs > b.frameMs;
-            if (a.dropped != b.dropped) return a.dropped > b.dropped;
+            // An unknown dropped count (-1: no XR data) never decides the worst direction (3.1.1, task 5.4):
+            // only two known readings are compared, otherwise the CPU/GPU cost decides.
+            if (a.dropped >= 0 && b.dropped >= 0 && a.dropped != b.dropped) return a.dropped > b.dropped;
             return Cost(a, true) > Cost(b, true);
+        }
+
+        // Whether any direction of the tour carries a real dropped-frame reading (3.1.1): without XR data
+        // every direction is -1 and the tab/report say "no data" instead of showing a false zero.
+        public static bool DroppedKnown(TourMeasure tour)
+        {
+            return tour != null && tour.points.Any(p => p.directions.Any(d => d.dropped >= 0));
         }
 
         // Time the direction costs: with the headset the larger of CPU and GPU, else frame time.
@@ -275,7 +284,8 @@ namespace UnityTools.SceneOptimization
             return headset ? Mathf.Max(d.cpuMs, d.gpuMs) : d.frameMs;
         }
 
-        // Slower than the critical frame time, or dropping frames.
+        // Slower than the critical frame time, or dropping frames. An unknown dropped count (-1, no XR
+        // data) is never slow by itself.
         public static bool IsSlow(DirectionMeasure d, bool headset, VRBudgets b)
         {
             return d != null && (d.dropped > 0 || Cost(d, headset) > b.frameTimeCriticalMs);

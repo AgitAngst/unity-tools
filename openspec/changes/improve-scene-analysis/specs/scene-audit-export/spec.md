@@ -48,6 +48,13 @@ the worst direction against it. Without diagnostics the fields SHALL be absent r
 - **WHEN** the user estimated with walls on and exports JSON
 - **THEN** each viewpoint carries how many renderers were hidden by walls in its worst direction
 
+### Requirement: Tour dropped frames availability in the report
+The JSON report's `viewpointTour` block SHALL say explicitly whether dropped-frame data exists: `dropped: -1` per point with `droppedAvailable: false` when no XR reading was taken (no XR device or the runtime gave none) — never a synthesised 0 — and `droppedAvailable: true` with `droppedUnverified: true` when runtime readings are present but their semantics are not yet verified. `slow` SHALL NOT be true because of an unknown dropped value.
+
+#### Scenario: Report of a tour without XR
+- **WHEN** the last tour ran without an active XR device and the user exports JSON
+- **THEN** `viewpointTour.droppedAvailable` is false, every point's `dropped` is -1, and no point is `slow` solely because of dropped frames
+
 ### Requirement: Viewpoints CSV unchanged
 The viewpoints CSV SHALL keep its existing 10-column format (`Point, Kind, X, Y, Z, Yaw, Tris, DrawCalls,
 TransparentPercent, OverBudget`), RFC 4180 escaping and UTF‑8 with BOM, including empty numeric fields for

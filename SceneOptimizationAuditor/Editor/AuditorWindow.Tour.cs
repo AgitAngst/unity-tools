@@ -300,8 +300,11 @@ namespace UnityTools.SceneOptimization
             {
                 var keys = columns[i].Split('|');
                 var cell = headCells[i + 2];
-                // Dropped frames are unverified until a real headset confirms the counter semantics (3.1.0).
-                var label = Strings.Get(keys[0]) + (keys[0].IndexOf("dropped", StringComparison.Ordinal) >= 0 && !TourMath.DroppedVerified ? " " + Strings.Get("ui.vp.dropped.unverified") : "");
+                // No XR readings at all: "no data" (3.1.1); readings present but semantics unverified: "(unverified)".
+                var droppedTag = "";
+                if (keys[0].IndexOf("dropped", StringComparison.Ordinal) >= 0)
+                    droppedTag = " " + Strings.Get(TourMath.DroppedKnown(tour) ? "ui.vp.dropped.unverified" : "ui.vp.dropped.noData");
+                var label = Strings.Get(keys[0]) + droppedTag;
                 GUI.Label(new Rect(cell.x, cell.y, cell.width - 4f, cell.height), new GUIContent(label, Strings.Get(keys[1] + ".tip")), vpRightHead);
             }
             int shown = Math.Min(measured.Count + pending.Count, vpShown);
@@ -456,7 +459,9 @@ namespace UnityTools.SceneOptimization
             float x = head.x + 4f;
             for (int i = 0; i < keys.Length; i++)
             {
-                GUI.Label(new Rect(x, head.y, widths[i] - 8f, head.height), Strings.Get(keys[i]), i == 0 ? EditorStyles.miniBoldLabel : vpRightHead);
+                var droppedTag = keys[i].IndexOf("dropped", StringComparison.Ordinal) >= 0 && !m.directions.Any(d => d.dropped >= 0)
+                    ? " " + Strings.Get("ui.vp.dropped.noData") : "";
+                GUI.Label(new Rect(x, head.y, widths[i] - 8f, head.height), Strings.Get(keys[i]) + droppedTag, i == 0 ? EditorStyles.miniBoldLabel : vpRightHead);
                 x += widths[i];
             }
             int shown = MeasuredDirectionOf(m);

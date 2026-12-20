@@ -240,6 +240,10 @@ namespace AuditTestsEditor
                 "JSON: hasViewpointTour with 6 viewpoints, no estimate, without headset");
             Check(t.points.Count(p => p.slow) == 2 && Near(t.points[0].frameMs, 12.4f) && t.points[0].gpuMs > 0f && t.points[0].dropped == -1 && t.points[1].movedByGame
                 && Near(t.frameTimeLimitMs, 11.1f), "JSON: 2 slow viewpoints at 12.4 ms, moved by the game, the 11.1 ms limit");
+            // 3.1.1 (task 5.4): a tour without XR data says so explicitly in the export — no false zero,
+            // and the export does not claim unverified readings that were never taken.
+            Check(!t.droppedAvailable && !t.droppedUnverified && t.points.All(p => p.dropped == -1),
+                "JSON without XR readings: droppedAvailable false, every dropped -1 (no data, not 0), droppedUnverified false");
             var none = JsonUtility.FromJson<ReportExporter.ReportDto>(ReportExporter.ToJson(result, null, null));
             Check(!none.hasViewpointTour && !none.hasViewpoints, "JSON without viewpoints: hasViewpointTour false");
             var emptied = ViewpointSet.Load(new[] { path });

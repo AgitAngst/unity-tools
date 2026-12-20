@@ -78,6 +78,18 @@ LODGroup и открытым SceneView, лог чисел рендереров �
 на настоящем SteamVR (шлем — за владельцем). По итогам спайка в спеке/доках фиксируется подтверждённая
 модель; неподтверждённое остаётся с пометкой «непроверено» в UI/отчёте (тур — по спеке выше).
 
+**Проверки без шлема — устойчивое правило (уточнение владельца, 20.12.2026).** Установленный анализатор
+проверяет текущую сцену и ручные точки прямо в Unity Edit Mode: ни шлем, ни SteamVR, ни Play Mode, ни
+тестовый пакет для аудита и оценки не нужны, существующие инструменты не дублируются. Сбор для оценки
+включает рендереры LODGroup при активном GameObject независимо от `enabled` — редактор/SceneView может
+выключить неактуальный уровень, а решает собственная LOD‑модель по точке; отключённые вне LODGroup и
+неактивные в иерархии рендереры по‑прежнему исключены. Реальный тур в Play Mode — опциональный замер, а
+не условие проверки. Без активного XR‑устройства dropped frames — явно «нет данных» (−1 в файле/экспорте,
+«—» в UI), не 0 и не синтетика, и исключены из выбора худшего направления и оценок скорости; показания
+рантайма при активном шлеме по‑прежнему помечены «непроверено» до подтверждения семантики счётчика.
+Проверка 5.1 — автотесты без шлема (batch Edit Mode + GUI‑редактор тестового проекта с настоящим
+SceneView near/far и repaint); физические проверки в пользовательском проекте не заявляются.
+
 ## Risks / Trade-offs
 
 - [Старые файлы и чужие проекты] → новые поля опциональны, отсутствие = прежнее поведение; тест на старом JSON обязателен.
@@ -95,18 +107,25 @@ LODGroup и открытым SceneView, лог чисел рендереров �
 
 ## Hypotheses checked during apply (section 5)
 
-- **5.1 LOD renderers switched off by the editor** — not verified live: needs a visible editor with an open
-  SceneView (owner's live check). The collection is unchanged; the diagnostics count inactive/disabled
-  renderers, and the docs keep "unverified". No behaviour change.
+- **5.1 LOD renderers switched off by the editor** — owner clarification (20.12.2026): checks must work
+  from the editor without a headset. The collection now includes LODGroup renderers on active GameObjects
+  regardless of `enabled` (the editor/SceneView may switch a level off; the estimator's own LOD model by
+  viewpoint distance decides), verified without a headset by a batch Edit Mode test with editor-switched-off
+  LOD renderers and a GUI test-editor SceneView near/far + repaint test in the test project only
+  (`scripts\run-lod-sceneview.ps1`). No physical check in a user project is claimed.
 - **5.2 Shadow passes in every direction** — model kept as the spec fixes it ("within the shadow distance",
   directional casters counted wherever the player looks). No change without the owner's word; the
   `CountsScene` expectations are untouched.
 - **5.3 Transparent at the near plane** — confirmed by test `viewpoints-31` (`Near31`): bounds containing the
   eye count as the whole screen (100%), which is the existing rule; no change needed.
-- **5.4 SteamVR dropped frames** — not verified: needs consecutive XR readings on a real headset (owner).
-  Until then the tour column is labelled "(unverified)", the report carries `droppedUnverified: true`, and
-  the numbers keep the previous behaviour (readings summed by `FrameSampler`). `TourMath.DroppedFromReadings`
-  covers both semantics for when the owner confirms one.
+- **5.4 SteamVR dropped frames** — owner clarification (20.12.2026): no manual headset check is required.
+  Without an active XR device there are no dropped-frame data: the sampler never synthesises a value, the
+  file and the report carry −1 (export adds explicit `droppedAvailable: false`), the table shows "—" with a
+  "no data" label, and unknown (−1) readings are excluded from the worst-direction choice and the
+  slow/level ratings — never shown as a false 0. With a headset, runtime readings keep the previous
+  behaviour and stay labelled unverified (`droppedUnverified: true`) until the counter semantics are
+  confirmed; `TourMath.DroppedFromReadings` still covers both semantics. Verified by headset-less
+  autotests over the sampler, the ratings and the JSON export.
 - **5.5** — docs and UI above say "unverified" wherever the hypothesis is open; nothing is promised.
 
 ## Open Questions
