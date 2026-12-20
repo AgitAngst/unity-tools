@@ -3,6 +3,72 @@
 Detailed history of the SceneOptimizationAuditor utility. Newest first. The build number (the fourth
 component of the version shown in the window) is the repository commit count at that commit.
 
+## 3.2.0 — one-button scene optimization into an isolated copy
+
+### One button (tasks 1.x)
+
+- New "Optimize scene" button in the bottom run bar (left of Run), Edit Mode only and headset-free:
+  in Play Mode it refuses with an explanation and changes nothing; unsaved or untitled scenes refuse too.
+- One run places automatic viewpoints inside the active player zone (manual viewpoints keep their
+  yaw/pitch and direction modes), estimates them, runs the full audit and builds the queue.
+- Hot spots name the worst viewpoints (triangles / draw calls) with causes from the 3.1.x diagnostics
+  (walls, LOD, frustum, layers) and the top culprit source. No FPS or millisecond gains are promised anywhere.
+
+### Queue: effect, reliability, conflicts, balance (tasks 2.x)
+
+- Operations carry gains in audit units (MB, draw calls, triangles) with an exact/approximate (≈) mark,
+  sorted by their share of the user's own budgets.
+- Overlapping operations on one object/asset are totalled once at the larger estimate per unit per key
+  (the `FixGain.Sum` rule); conflicts are shown in the preview for the user to resolve.
+- Four balance profiles — Conservative, Balanced, Performance, Custom. A profile only widens or narrows
+  candidate thresholds; Custom takes the saved thresholds exactly as they are. Choosing or applying any
+  profile never writes the saved budgets.
+
+### Isolated copy, preview, rollback, rescan (tasks 3.x)
+
+- Applying copies the scene and every touched asset to `Assets/SceneAuditOptimized/<scene>-<fingerprint>/`
+  (new GUIDs) and edits only the copies: originals, shared assets, prefab sources and project settings
+  stay byte-identical. Prefab instances in the copy get overrides (or an unpack inside the copy only).
+- Stale-plan guard: a SHA-256 fingerprint of the saved scene files, the budgets text and the viewpoint
+  file is taken at analysis; apply/rollback refuse on mismatch. A foreign folder at the copy name is
+  never overwritten or deleted — the next free suffix is used. Queue maths counts originals only.
+- Rollback recreates the copy from the original (per operation and whole): the replacement is built
+  fully before the old one is removed, and only a folder carrying this session's marker is deleted.
+  A failed apply marks the copy failed with the English error and never presents it as ready.
+- After applying, the copy is rescanned under the same conditions (budgets, profile, viewpoint sources
+  and directions) and shows before/after maxima plus each operation's realized delta next to its prediction.
+
+### Operations package A (tasks 4.x)
+
+- Shadows by distance from counted viewpoints (cast/receive/GI), baked objects protected by keepBaked.
+- LOD distances: new screen-relative transitions from the screen share at counted viewpoints,
+  strictly decreasing, inside the profile gate.
+- GPU Instancing only for instancing-capable shaders above the per-mesh user threshold (skips are named).
+- Duplicate materials merged only on exact equality (shader, render queue, keywords, every property).
+- Texture size/compression on the copied importer's Standalone settings, normal-map roles by the checks' rules.
+- Static Batching preparation for motionless candidates (script hierarchy excluded, with reasons).
+
+### Operations package B (tasks 5.x)
+
+- Occlusion spike result: Unity 2019.4 has no programmatic bake (`UnityEditor.StaticOcclusionCulling`
+  exposes no Bake method — only `SetDefaultOcclusionBakeSettings`), so the operation is preparation-only:
+  occluder/occludee flags in the copy, "manual Bake required", zero effect, excluded from totals.
+- Lighting (soft→hard shadows, small lightmapped objects to light probes) as its own group behind its
+  own confirmation; lightmaps are never baked automatically.
+- LOD generation by the tool's own vertex-clustering decimator (static triangle meshes without
+  skinning/blend shapes; submeshes and materials kept; preview of triangles and bounds before applying).
+- Mesh merging by material (`CombineMeshes`, world matrices baked; skipped on negative scale or movers;
+  draw calls before/after in the preview, triangles never claimed as saved).
+
+### Visualization, report and docs (tasks 6.x–7.x)
+
+- The 3.1.x heat map and counted/excluded highlight are reused: selecting an operation isolates exactly
+  its objects (in the copy once applied), and the worst point is one click away (`LookFrom`).
+- JSON reports gain an `optimization` block with a session (copy path, profile, per-operation predicted
+  and realized deltas, maxima before/after); without a session the block is absent and CSV is unchanged.
+- New `auto-optimize` test step; utility page, guide, UI guideline, TESTPLAN and this changelog updated;
+  version 3.2.0.
+
 ## 3.1.1 — headset-free checks straight from the editor
 
 - The installed auditor now says the no-headset path out loud (Viewpoints intro and the "Estimate" tooltip,

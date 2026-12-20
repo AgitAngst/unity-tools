@@ -57,6 +57,9 @@ $shots = @(
     @("dropped-ru-dark", "ru", "dark", @("-shotEmpty", "-shotDropped")),
     # Specific rows with fixes (2.9.0): shader variants, simple Standard materials, trilinear filtering.
     @("advice-ru-dark", "ru", "dark", @("-shotAdvice")),
+    # Optimization preview (3.2.0): the queue window at 560, RU/EN.
+    @("auto-preview-ru-dark", "ru", "dark", @("-shotAutoOptimize")),
+    @("auto-preview-en-dark", "en", "dark", @("-shotAutoOptimize")),
     @("advice-en-dark", "en", "dark", @("-shotAdvice")),
     @("advice-narrow-ru-dark", "ru", "dark", @("-shotAdvice", "-shotWidth", "560")),
     @("advice-shader-ru-dark", "ru", "dark", @("-shotAdvice", "shader")),

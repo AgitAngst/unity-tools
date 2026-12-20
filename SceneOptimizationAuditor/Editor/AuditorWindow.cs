@@ -447,7 +447,7 @@ namespace UnityTools.SceneOptimization
             if (string.IsNullOrEmpty(path)) return;
             try
             {
-                ReportExporter.Save(result, path);
+                ReportExporter.Save(result, path, autoSession);
                 ShowNotification(new GUIContent(Strings.Format("ui.export.done", path)));
             }
             catch (Exception e)

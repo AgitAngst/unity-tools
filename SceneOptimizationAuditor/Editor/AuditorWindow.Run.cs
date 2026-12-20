@@ -46,16 +46,27 @@ namespace UnityTools.SceneOptimization
             var runRect = new Rect(rect.xMax - 8f - runWidth, rect.y + 4f, runWidth, 28f);
             if (GUI.Button(runRect, run, runButton)) EditorApplication.delayCall += Run;
 
+            // One-button scene optimization (3.2.0), left of Run; refuses in Play Mode with an explanation.
+            var opt = new GUIContent(Strings.Get("ui.auto.button"), Strings.Get("ui.auto.button.tip"));
+            float optWidth = Mathf.Min(190f, Mathf.Max(120f, EditorStyles.toolbarButton.CalcSize(opt).x + 16f));
+            var optRect = new Rect(runRect.x - 8f - optWidth, rect.y + 4f, optWidth, 28f);
+            if (GUI.Button(optRect, opt, EditorStyles.toolbarButton))
+            {
+                if (EditorApplication.isPlayingOrWillChangePlaymode) RefuseAutoOptimize("ui.auto.playRefuse");
+                else EditorApplication.delayCall += RunOptimizeAnalysis;
+            }
+
             var scope = new GUIContent(Strings.Format("ui.scope.button", ScopeLabel()), Strings.Get("ui.scope.tip"));
             var dropStyle = (GUIStyle)"DropDownButton";
             // The style's size leaves no room for its arrow.
-            float scopeWidth = Mathf.Min(dropStyle.CalcSize(scope).x + 18f, Mathf.Max(80f, runRect.x - rect.x - 24f));
+            float scopeWidth = Mathf.Min(dropStyle.CalcSize(scope).x + 18f, Mathf.Max(80f, optRect.x - rect.x - 24f));
             var scopeRect = new Rect(rect.x + 8f, rect.y + 8f, scopeWidth, 20f);
             if (EditorGUI.DropdownButton(scopeRect, scope, FocusType.Passive, dropStyle)) ScopeMenu();
 
             var status = BarStatus();
-            var statusRect = new Rect(scopeRect.xMax + 8f, rect.y + 10f, Mathf.Max(0f, runRect.x - scopeRect.xMax - 16f), 16f);
-            GUI.Label(statusRect, new GUIContent(status, status), EditorStyles.miniLabel);
+            var statusRect = new Rect(scopeRect.xMax + 8f, rect.y + 10f, Mathf.Max(0f, optRect.x - scopeRect.xMax - 16f), 16f);
+            // On a narrow window the status line gives way to the scope and Optimize buttons.
+            if (statusRect.width >= 90f) GUI.Label(statusRect, new GUIContent(status, status), EditorStyles.miniLabel);
         }
 
         // "Run at 14:32 · 3.4 s", then what happened to it since.

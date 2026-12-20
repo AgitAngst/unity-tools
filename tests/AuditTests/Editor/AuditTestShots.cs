@@ -85,6 +85,12 @@ namespace AuditTestsEditor
                 show[(int)Severity.Info] = true;
             }
             if (!HasArg("-shotEmpty")) Invoke("Run");
+            if (HasArg("-shotAutoOptimize"))
+            {
+                Invoke("RunOptimizeAnalysis");
+                var preview = Resources.FindObjectsOfTypeAll<AutoOptimizeWindow>().FirstOrDefault();
+                if (preview != null) preview.position = new Rect(100, 100, 560, 720);
+            }
             if (HasArg("-shotAdvice"))
             {
                 // Only the groups of the specific rows are open; "-shotAdvice shader" opens the shader one alone, last in the list.
@@ -172,7 +178,11 @@ namespace AuditTestsEditor
         {
             frames++;
             window.Repaint();
-            if (frames == 40) File.WriteAllText(output + ".ready", Strings.Get("ui.title"));
+            var previewWindow = HasArg("-shotAutoOptimize")
+                ? Resources.FindObjectsOfTypeAll<AutoOptimizeWindow>().FirstOrDefault() : null;
+            if (previewWindow != null) previewWindow.Repaint();
+            if (frames == 40) File.WriteAllText(output + ".ready",
+                previewWindow != null ? Strings.Get("ui.auto.title") : Strings.Get("ui.title"));
             bool done = File.Exists(output + ".done");
             if (frames < 40 || (!done && EditorApplication.timeSinceStartup - started < 120)) return;
             EditorApplication.update -= Tick;
@@ -189,6 +199,7 @@ namespace AuditTestsEditor
                 AuditScope.Folder = originalFolder;
                 originalScope = -1;
             }
+            if (previewWindow != null) previewWindow.Close();
             // The test server keeps the editor open for the next shot.
             if (window != null) window.Close();
             AuditTestServer.Exit(0);

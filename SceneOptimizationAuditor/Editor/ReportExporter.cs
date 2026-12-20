@@ -237,6 +237,47 @@ namespace UnityTools.SceneOptimization
             public double textureMB;
         }
 
+        // One applied (or proposed) optimization of the session (3.2.0); realized -1 = not measured.
+        [Serializable]
+        public sealed class OptimizationOpDto
+        {
+            public string id;
+            public string kind;
+            public bool applied;
+            public bool prepOnly;
+            public double gainMB;
+            public long gainDrawCalls;
+            public long gainTris;
+            public bool gainApprox;
+            public double realizedMB = -1;
+            public long realizedDrawCalls = -1;
+            public long realizedTris = -1;
+        }
+
+        [Serializable]
+        public sealed class OptimizationMaximaDto
+        {
+            public long tris;
+            public long drawCalls;
+            public double textureMB;
+            public bool hasFrame;
+            public long frameTris;
+            public int frameDrawCalls;
+        }
+
+        [Serializable]
+        public sealed class OptimizationDto
+        {
+            public string copyPath = "";
+            public string profile = "";
+            public bool failed;
+            public string error = "";
+            public string occlusionProbe = "";
+            public OptimizationMaximaDto before = new OptimizationMaximaDto();
+            public OptimizationMaximaDto after = new OptimizationMaximaDto();
+            public OptimizationOpDto[] operations = new OptimizationOpDto[0];
+        }
+
         [Serializable]
         public sealed class ReportDto
         {
@@ -271,14 +312,24 @@ namespace UnityTools.SceneOptimization
             // several scenes (sceneBudgets then hold the worst scene).
             public string scope;
             public string folder;
+            // Optimization session (3.2.0): present only with a session; stripped from the text otherwise.
+            public bool hasOptimization;
+            public OptimizationDto optimization;
             public SceneDto[] sceneDetails;
             public IssueDto[] issues;
         }
 
-        public static void Save(AuditResult result, string path)
+        public static void Save(AuditResult result, string path, AutoOptimizeSession session = null)
         {
             var ext = Path.GetExtension(path).ToLowerInvariant();
-            var text = ext == ".csv" ? ToCsv(result) : ToJson(result, ProfilerCapture.LoadLast(result.activeScenePath));
+            string text;
+            if (ext == ".csv") text = ToCsv(result);
+            else
+            {
+                var set = ViewpointSet.Load(result.scenePaths);
+                try { text = ToJson(result, ProfilerCapture.LoadLast(result.activeScenePath), set, session); }
+                finally { UnityEngine.Object.DestroyImmediate(set); }
+            }
             File.WriteAllText(path, text, new UTF8Encoding(ext == ".csv"));
             Debug.Log("[SceneAudit] Scene audit report saved: " + path);
         }
@@ -289,7 +340,7 @@ namespace UnityTools.SceneOptimization
             var set = ViewpointSet.Load(result.scenePaths);
             try
             {
-                return ToJson(result, snapshot, set);
+                return ToJson(result, snapshot, set, null);
             }
             finally
             {
@@ -298,6 +349,11 @@ namespace UnityTools.SceneOptimization
         }
 
         public static string ToJson(AuditResult result, ProfilerSnapshot snapshot, ViewpointSet viewpoints)
+        {
+            return ToJson(result, snapshot, viewpoints, null);
+        }
+
+        public static string ToJson(AuditResult result, ProfilerSnapshot snapshot, ViewpointSet viewpoints, AutoOptimizeSession session)
         {
             var report = new ReportDto
             {
@@ -362,6 +418,8 @@ namespace UnityTools.SceneOptimization
                 }).ToArray() : new HeavyDto[0],
                 scope = ScopeName(result.scope),
                 folder = result.folder,
+                hasOptimization = session != null,
+                optimization = session != null ? OptimizationOf(session) : null,
                 sceneDetails = result.scenes.Select(s => new SceneDto
                 {
                     path = s.path,
@@ -401,7 +459,92 @@ namespace UnityTools.SceneOptimization
             // (fixes F6): absent fields, not zero-filled ones. The has* flags stay.
             json = StripAbsent(json, "diagnostics", "hasDiagnostics");
             json = StripAbsent(json, "previous", "hasPrevious");
+            if (!report.hasOptimization) json = StripNullOptimization(json);
             return json;
+        }
+
+        // Without a session the optimization block is absent from the text, not null (3.2.0 spec):
+        // JsonUtility writes an empty object for a null nested DTO, so the whole block goes.
+        static string StripNullOptimization(string json)
+        {
+            const string needle = "\"optimization\":";
+            int start = json.IndexOf(needle, StringComparison.Ordinal);
+            if (start < 0) return json;
+            int lineStart = json.LastIndexOf('\n', start) + 1;
+            int brace = json.IndexOf('{', start);
+            int nullEnd = start + needle.Length;
+            while (nullEnd < json.Length && (json[nullEnd] == ' ' || json[nullEnd] == '\t')) nullEnd++;
+            int end;
+            if (brace < 0 || brace > nullEnd + 2)
+            {
+                // A null literal: remove just the property.
+                end = json.IndexOf('\n', start);
+                if (end < 0) return json;
+                end++;
+                return json.Substring(0, lineStart) + json.Substring(end);
+            }
+            int depth = 0;
+            int i = brace;
+            bool inString = false;
+            for (; i < json.Length; i++)
+            {
+                char c = json[i];
+                if (inString)
+                {
+                    if (c == '\\') i++;
+                    else if (c == '"') inString = false;
+                }
+                else if (c == '"') inString = true;
+                else if (c == '{') depth++;
+                else if (c == '}' && --depth == 0) { i++; break; }
+            }
+            end = i;
+            if (end < json.Length && json[end] == ',') end++;
+            if (end < json.Length && json[end] == '\r') end++;
+            if (end < json.Length && json[end] == '\n') end++;
+            return json.Substring(0, lineStart) + json.Substring(end);
+        }
+
+        static OptimizationDto OptimizationOf(AutoOptimizeSession session)
+        {
+            return new OptimizationDto
+            {
+                copyPath = session.copyFolder ?? "",
+                profile = session.profile.ToString(),
+                failed = session.failed,
+                error = session.failError ?? "",
+                occlusionProbe = session.occlusionProbe ?? "",
+                before = MaximaOf(session.before),
+                after = MaximaOf(session.hasAfter ? session.after : new AutoMaxima()),
+                operations = session.ops.Select(op => new OptimizationOpDto
+                {
+                    id = op.id,
+                    kind = op.kind.ToString(),
+                    applied = session.appliedIds.Contains(op.id),
+                    prepOnly = op.prepOnly,
+                    gainMB = Math.Round(op.gainMB, 1),
+                    gainDrawCalls = op.gainDrawCalls,
+                    gainTris = op.gainTris,
+                    gainApprox = op.gainApprox,
+                    realizedMB = op.realizedMB < 0 ? -1 : Math.Round(op.realizedMB, 1),
+                    realizedDrawCalls = op.realizedDrawCalls,
+                    realizedTris = op.realizedTris
+                }).ToArray()
+            };
+        }
+
+        static OptimizationMaximaDto MaximaOf(AutoMaxima maxima)
+        {
+            if (maxima == null) return new OptimizationMaximaDto();
+            return new OptimizationMaximaDto
+            {
+                tris = maxima.hasFrame ? maxima.frameTris : maxima.sceneTris,
+                drawCalls = maxima.hasFrame ? maxima.frameDrawCalls : maxima.drawCalls,
+                textureMB = Math.Round(maxima.textureMB, 1),
+                hasFrame = maxima.hasFrame,
+                frameTris = maxima.frameTris,
+                frameDrawCalls = maxima.frameDrawCalls
+            };
         }
 
         // Removes every `"field": { ... },` block whose own object's `"flag"` is false. The flag is the

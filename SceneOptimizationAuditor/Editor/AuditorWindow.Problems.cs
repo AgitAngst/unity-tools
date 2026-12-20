@@ -24,6 +24,7 @@ namespace UnityTools.SceneOptimization
             DrawContext();
             DrawScopeBudgets();
             DrawGainTotal();
+            DrawAutoOptimizePanel();
             DrawListToolbar();
 
             listScroll = EditorGUILayout.BeginScrollView(listScroll);
