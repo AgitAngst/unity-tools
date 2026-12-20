@@ -26,9 +26,69 @@ namespace UnityTools.SceneOptimization
     // Upper estimate of what the player sees from a viewpoint: renderers in the view frustum at the LOD level Unity would
     // pick, their triangles and draw calls (with extra pixel light and shadow passes) and the share of the screen under
     // transparent objects. No batching, no occlusion culling, no shader cost.
+    // What one direction counts and excludes, and why (3.1.0 diagnostics of a viewpoint estimate).
+    public sealed class DirectionDiagnostics
+    {
+        public List<HeavyEntry> counted = new List<HeavyEntry>();
+        public int countedItems;
+        public int exclFrustum;
+        public int exclLod;
+        public int exclLayer;
+        public int exclWalls;
+        public int exclInactive;
+        public bool wallsApprox;
+        // Excluded objects by reason key: frustum, lod, layer, walls, inactive.
+        public readonly Dictionary<string, List<GameObject>> excluded = new Dictionary<string, List<GameObject>>();
+        public readonly List<Bounds> countedBounds = new List<Bounds>();
+        public readonly Dictionary<string, List<Bounds>> excludedBounds = new Dictionary<string, List<Bounds>>();
+
+        public int ExcludedTotal { get { return exclFrustum + exclLod + exclLayer + exclWalls + exclInactive; } }
+
+        public List<GameObject> Of(string reason)
+        {
+            List<GameObject> list;
+            return excluded.TryGetValue(reason, out list) ? list : new List<GameObject>();
+        }
+
+        public List<Bounds> BoundsOf(string reason)
+        {
+            List<Bounds> list;
+            return excludedBounds.TryGetValue(reason, out list) ? list : new List<Bounds>();
+        }
+    }
+
+    // The three metric leaders of a viewpoint set (3.1.0 load map): each names its own viewpoint.
+    public sealed class ViewpointLeaders
+    {
+        public Viewpoint byTris;
+        public Viewpoint byDrawCalls;
+        public Viewpoint byTransparent;
+    }
+
+    // One ranked culprit across all viewpoints (3.1.0): a source, how many viewpoints and copies, its total
+    // contribution and the approximate saving of the obvious remedy.
+    public sealed class CulpritEntry
+    {
+        public string key = "";
+        public string label = "";
+        public int viewpoints;
+        public int copies;
+        public long tris;
+        public int drawCalls;
+        public float transparentPercent;
+        public readonly List<string> marks = new List<string>();
+        public readonly List<GameObject> objects = new List<GameObject>();
+        public long savingTris;
+        public int savingDrawCalls;
+        public string remedy = "";
+
+        // Bigger effect first: triangles in thousands plus draw calls.
+        public double Effect { get { return savingTris / 1000.0 + savingDrawCalls; } }
+    }
+
     public static class ViewpointEstimator
     {
-        sealed class Item
+        public sealed class Item
         {
             public Renderer renderer;
             public Transform root;
@@ -46,14 +106,14 @@ namespace UnityTools.SceneOptimization
             public string sourceLabel;
         }
 
-        sealed class Group
+        public sealed class Group
         {
             public Vector3 reference;
             public float size;
             public float[] transitions;
         }
 
-        sealed class ShadowLight
+        public sealed class ShadowLight
         {
             public Bounds range;
             public int passes;
@@ -61,7 +121,7 @@ namespace UnityTools.SceneOptimization
         }
 
         // Data of the loaded scenes collected once and shared by every viewpoint of an estimate.
-        sealed class ViewCache
+        public sealed class ViewCache
         {
             public readonly List<Item> items = new List<Item>();
             public readonly List<Group> groups = new List<Group>();
@@ -75,6 +135,56 @@ namespace UnityTools.SceneOptimization
             public float far = VRBudgets.ViewFar;
             public float lodBias = 1f;
             public int maximumLodLevel;
+            // Which camera the estimate sees through (3.1.0): name, the no-camera fallback, the quality level read.
+            public string cameraName = "";
+            public bool fallback = true;
+            public string qualityName = "";
+            public string headsetId = "";
+            public float fov;
+            public float aspect;
+            public int inactiveCount;
+            // A wall raycast overflowed its buffer during the current point: walls were approximate there.
+            public bool wallOverflow;
+        }
+
+        // The collection of the last successful estimate, reused by Heavy and the diagnostics of the same run
+        // instead of collecting the scenes again (3.1.0).
+        static ViewCache lastCache;
+
+        public static ViewCache LastCache { get { return lastCache; } }
+
+        public static bool CacheMatches(ViewpointSet set)
+        {
+            if (lastCache == null || set == null || set.estimatedAt.Length == 0) return false;
+            return lastCache.cameraName == (set.estimateCamera ?? "") && lastCache.fallback == set.estimateFallback &&
+                   lastCache.qualityName == (set.estimateQuality ?? "") && lastCache.headsetId == (set.estimateHeadsetId ?? "");
+        }
+
+        // The camera an estimate sees through: the user's explicit choice from the set, else the automatic VR
+        // camera, else the fallback (all layers, default far plane), which the caller must warn about.
+        public static Camera ResolveCamera(string chosenName, out string usedName, out bool fallback)
+        {
+            Camera camera = null;
+            if (!string.IsNullOrEmpty(chosenName))
+                camera = ViewpointPlacer.AllActive<Camera>().FirstOrDefault(c => c.name == chosenName);
+            if (camera == null) camera = ViewpointPlacer.VrCamera();
+            fallback = camera == null;
+            usedName = camera != null ? camera.name : "";
+            return camera;
+        }
+
+        sealed class CancelState
+        {
+            public Func<bool> shouldCancel;
+            public bool cancelled;
+            int checks;
+
+            public bool Check()
+            {
+                if (cancelled) return true;
+                if (shouldCancel != null && ++checks % 32 == 0 && shouldCancel()) cancelled = true;
+                return cancelled;
+            }
         }
 
         // The field of view of the target headset, set by Estimate and Heavy.
@@ -90,28 +200,78 @@ namespace UnityTools.SceneOptimization
         // Estimates the viewpoints in the frustum of the headset of the budgets (the saved ones when none are given). The
         // callback gets the viewpoint name and the share done and returns true to stop; then the set keeps its previous
         // estimate and false comes back.
-        public static bool Estimate(ViewpointSet set, IList<Viewpoint> which, bool walls, Func<string, float, bool> cancelled, VRBudgets budgets = null)
+        public static bool Estimate(ViewpointSet set, IList<Viewpoint> which, bool walls, Func<string, float, bool> cancelled, VRBudgets budgets = null, int runMode = -1)
         {
-            UseHeadset((budgets ?? VRBudgets.Load()).Headset);
+            var usedBudgets = budgets ?? VRBudgets.Load();
+            UseHeadset(usedBudgets.Headset);
             var watch = System.Diagnostics.Stopwatch.StartNew();
-            var cache = Collect();
+            var cancel = new CancelState
+            {
+                shouldCancel = cancelled == null ? (Func<bool>)null : () => cancelled("Collecting scene data", 0f)
+            };
+            var cache = Collect(set != null ? set.estimateCameraName : "", cancel);
+            if (cancel.cancelled) return false;
             if (walls) Physics.SyncTransforms();
             var results = new List<KeyValuePair<Viewpoint, List<ViewDirection>>>();
             for (int i = 0; i < which.Count; i++)
             {
-                if (cancelled != null && cancelled(which[i].Name, (float)i / Math.Max(1, which.Count))) return false;
-                results.Add(new KeyValuePair<Viewpoint, List<ViewDirection>>(which[i], EstimatePoint(cache, which[i], walls)));
+                var point = which[i];
+                float share = (float)i / Math.Max(1, which.Count);
+                if (cancelled != null && cancelled(point.Name, share)) return false;
+                var pointCancel = new CancelState { shouldCancel = cancelled == null ? (Func<bool>)null : () => cancelled(point.Name, share) };
+                var dirs = EstimatePoint(cache, point, walls, runMode, pointCancel);
+                if (pointCancel.cancelled) return false;
+                results.Add(new KeyValuePair<Viewpoint, List<ViewDirection>>(point, dirs));
             }
+            // Commit only on success: a cancel anywhere above keeps the previous estimate untouched.
             foreach (var pair in results)
             {
-                pair.Key.directions = pair.Value;
-                pair.Key.worst = WorstOf(pair.Value);
+                var point = pair.Key;
+                if (point.Estimated)
+                {
+                    var prev = point.Worst;
+                    point.hasPrev = true;
+                    point.prevYaw = prev.yaw;
+                    point.prevPitch = prev.pitch;
+                    point.prevTris = prev.tris;
+                    point.prevDrawCalls = prev.drawCalls;
+                    point.prevTransparentPercent = prev.transparentPercent;
+                }
+                point.directions = pair.Value;
+                point.worst = WorstOf(pair.Value);
             }
-            set.estimatedAt = DateTime.Now.ToString("o", CultureInfo.InvariantCulture);
-            set.estimateVersion = ToolVersion.Full;
-            set.estimateSeconds = (float)Math.Round(watch.Elapsed.TotalSeconds, 1);
-            set.estimateWalls = walls;
-            Debug.Log("[SceneAudit] Viewpoints: " + which.Count + " estimated, " + set.estimateSeconds.ToString("F1", CultureInfo.InvariantCulture) + " s.");
+            cache.headsetId = usedBudgets.Headset.id;
+            lastCache = cache;
+            bool partial = set.points.Count > 0 && which.Count < set.points.Count;
+            if (partial)
+            {
+                // A selected-only run has its own provenance; the global one (and its time) stays as it was.
+                set.partialAt = DateTime.Now.ToString("o", CultureInfo.InvariantCulture);
+                set.partialIds = which.Select(p => p.id).ToList();
+                set.partialWalls = walls;
+                set.partialFallback = cache.fallback;
+            }
+            else
+            {
+                set.estimatedAt = DateTime.Now.ToString("o", CultureInfo.InvariantCulture);
+                set.estimateVersion = ToolVersion.Full;
+                set.estimateSeconds = (float)Math.Round(watch.Elapsed.TotalSeconds, 1);
+                set.estimateWalls = walls;
+                set.estimateHeadsetId = usedBudgets.Headset.id;
+                set.estimateFov = FieldOfView;
+                set.estimateAspect = Aspect;
+                set.estimateCamera = cache.cameraName;
+                set.estimateFallback = cache.fallback;
+                set.estimateQuality = cache.qualityName;
+                set.estimateScenes = ViewpointSet.SceneKey(set.scenes);
+                set.partialAt = "";
+                set.partialIds = new List<string>();
+                if (cache.fallback)
+                    Debug.LogWarning("[SceneAudit] Viewpoint estimate without a VR camera: all layers and the default far plane (" +
+                                     VRBudgets.ViewFar.ToString("0", CultureInfo.InvariantCulture) + " m) are assumed.");
+            }
+            Debug.Log("[SceneAudit] Viewpoints: " + which.Count + " estimated" + (partial ? " (selected only)" : "") + ", " +
+                      Math.Round(watch.Elapsed.TotalSeconds, 1).ToString("F1", CultureInfo.InvariantCulture) + " s.");
             return true;
         }
 
@@ -138,77 +298,178 @@ namespace UnityTools.SceneOptimization
             return null;
         }
 
+        // Severity of a whole viewpoint: the worst over every direction and metric, not only over the
+        // worst-by-draw-calls direction (3.1.0).
+        public static Severity? LevelOfPoint(Viewpoint p, VRBudgets b)
+        {
+            if (p == null || !p.Estimated) return null;
+            Severity? level = null;
+            foreach (var d in p.directions)
+            {
+                var one = LevelOf(d, b);
+                if (one.HasValue && (!level.HasValue || (int)one.Value < (int)level.Value)) level = one;
+                if (level == Severity.Critical) break;
+            }
+            return level;
+        }
+
+        public static long MaxTris(Viewpoint p) { return p != null && p.Estimated ? p.directions.Max(d => d.tris) : 0; }
+
+        public static int MaxDrawCalls(Viewpoint p) { return p != null && p.Estimated ? p.directions.Max(d => d.drawCalls) : 0; }
+
+        public static float MaxTransparent(Viewpoint p) { return p != null && p.Estimated ? p.directions.Max(d => d.transparentPercent) : 0f; }
+
+        public static int ArgMaxTris(Viewpoint p) { return ArgMax(p, d => d.tris); }
+
+        public static int ArgMaxDrawCalls(Viewpoint p) { return ArgMax(p, d => d.drawCalls); }
+
+        public static int ArgMaxTransparent(Viewpoint p) { return ArgMax(p, d => d.transparentPercent); }
+
+        static int ArgMax<T>(Viewpoint p, Func<ViewDirection, T> value) where T : IComparable<T>
+        {
+            if (p == null || !p.Estimated) return -1;
+            int best = -1;
+            for (int i = 0; i < p.directions.Count; i++)
+                if (best < 0 || value(p.directions[i]).CompareTo(value(p.directions[best])) > 0) best = i;
+            return best;
+        }
+
+        // The viewpoint with the most triangles, the most draw calls and the most transparent share, separately.
+        public static ViewpointLeaders Leaders(IEnumerable<Viewpoint> points)
+        {
+            var estimated = (points ?? new List<Viewpoint>()).Where(p => p != null && p.Estimated).ToList();
+            var leaders = new ViewpointLeaders();
+            if (estimated.Count == 0) return leaders;
+            leaders.byTris = estimated.OrderByDescending(p => MaxTris(p)).First();
+            leaders.byDrawCalls = estimated.OrderByDescending(p => MaxDrawCalls(p)).First();
+            leaders.byTransparent = estimated.OrderByDescending(p => MaxTransparent(p)).First();
+            return leaders;
+        }
+
+        // The mode that applies to a viewpoint in this run: the run's choice wins, a viewpoint made by the tool
+        // (no own direction) always measures the 360° directions at zero pitch.
+        public static ViewDirectionMode EffectiveMode(Viewpoint p, int runMode)
+        {
+            if (p == null || !p.hasYaw) return ViewDirectionMode.Around;
+            var mode = runMode >= (int)ViewDirectionMode.Both && runMode <= (int)ViewDirectionMode.Around
+                ? (ViewDirectionMode)runMode
+                : p.dirMode;
+            return mode;
+        }
+
+        // Directions to measure for a viewpoint under a mode (runMode -1: the viewpoint's own choice).
+        public static List<DirectionSpec> DirectionsOf(Viewpoint p, int runMode = -1)
+        {
+            var specs = new List<DirectionSpec>();
+            var mode = EffectiveMode(p, runMode);
+            if (mode != ViewDirectionMode.Own)
+                for (int i = 0; i < VRBudgets.ViewDirections; i++)
+                    specs.Add(new DirectionSpec(i * 360f / VRBudgets.ViewDirections, 0f, false));
+            if (mode != ViewDirectionMode.Around && p.hasYaw)
+            {
+                float ownYaw = Mathf.Repeat(p.yaw, 360f);
+                bool duplicate = Mathf.Abs(p.pitch) < 0.5f &&
+                                 specs.Any(s => Mathf.Abs(Mathf.DeltaAngle(s.yaw, ownYaw)) < 0.5f);
+                if (!duplicate) specs.Add(new DirectionSpec(ownYaw, p.pitch, true));
+            }
+            if (specs.Count == 0 && p.hasYaw) specs.Add(new DirectionSpec(Mathf.Repeat(p.yaw, 360f), p.pitch, true));
+            return specs;
+        }
+
         // Directions of a viewpoint: every 45 degrees, plus its own one for manual viewpoints and cameras.
         public static List<float> Yaws(Viewpoint p)
         {
-            var yaws = new List<float>();
-            for (int i = 0; i < VRBudgets.ViewDirections; i++) yaws.Add(i * 360f / VRBudgets.ViewDirections);
-            if (p.hasYaw)
-            {
-                float own = Mathf.Repeat(p.yaw, 360f);
-                if (!yaws.Any(y => Mathf.Abs(Mathf.DeltaAngle(y, own)) < 0.5f)) yaws.Add(own);
-            }
-            return yaws;
+            return DirectionsOf(p).Select(s => s.yaw).ToList();
         }
 
-        static List<ViewDirection> EstimatePoint(ViewCache c, Viewpoint p, bool walls)
+        static List<ViewDirection> EstimatePoint(ViewCache c, Viewpoint p, bool walls, int runMode, CancelState cancel)
         {
             var eye = p.position;
             var levels = LevelsFor(c, eye);
-            var hidden = walls ? WallTest(c, eye) : null;
+            c.wallOverflow = false;
+            var hidden = walls ? WallTest(c, eye, cancel) : null;
             int directionalSlots = DirectionalCasterSlots(c, eye);
-            return Yaws(p).Select(yaw => Evaluate(c, eye, yaw, levels, hidden, directionalSlots, null)).ToList();
+            var result = new List<ViewDirection>();
+            foreach (var spec in DirectionsOf(p, runMode))
+            {
+                if (cancel != null && cancel.Check()) break;
+                result.Add(Evaluate(c, eye, spec, levels, hidden, directionalSlots, null, cancel));
+            }
+            return result;
         }
 
         // ---- one view ----
 
-        static ViewDirection Evaluate(ViewCache c, Vector3 eye, float yaw, int[] levels, Func<int, bool> hidden, int directionalSlots, List<int> seen)
+        enum Excl { None, Layer, Lod, Frustum }
+
+        static ViewDirection Evaluate(ViewCache c, Vector3 eye, DirectionSpec spec, int[] levels, Func<int, bool> hidden, int directionalSlots, List<int> seen, CancelState cancel = null)
         {
-            var viewProj = ViewProjection(eye, yaw, c.far);
+            return Evaluate(c, eye, spec.yaw, spec.pitch, levels, hidden, directionalSlots, seen, cancel);
+        }
+
+        static ViewDirection Evaluate(ViewCache c, Vector3 eye, float yaw, float pitch, int[] levels, Func<int, bool> hidden, int directionalSlots, List<int> seen, CancelState cancel = null)
+        {
+            var viewProj = ViewProjection(eye, yaw, pitch, c.far);
             var planes = GeometryUtility.CalculateFrustumPlanes(viewProj);
             long tris = 0;
             long calls = 0;
             double cover = 0;
+            var dir = new ViewDirection { yaw = yaw, pitch = pitch, hasDiag = true, exclInactive = c.inactiveCount };
             for (int i = 0; i < c.items.Count; i++)
             {
+                if (cancel != null && cancel.Check()) break;
                 var it = c.items[i];
-                if (!Visible(c, it, eye, levels, planes)) continue;
-                if (hidden != null && hidden(i)) continue;
+                var reason = Reason(c, it, eye, levels, planes);
+                if (reason == Excl.Layer) { dir.exclLayer++; continue; }
+                if (reason == Excl.Lod) { dir.exclLod++; continue; }
+                if (reason == Excl.Frustum) { dir.exclFrustum++; continue; }
+                if (hidden != null && hidden(i)) { dir.exclWalls++; continue; }
                 tris += it.tris;
                 calls += it.slots * (1 + it.pixelLights);
                 if (it.transparent) cover += Coverage(viewProj, eye, it.bounds);
                 if (seen != null) seen.Add(i);
+                dir.countedItems++;
             }
+            dir.wallsApprox = c.wallOverflow;
             calls += (long)directionalSlots * c.cascades * c.directionalShadowLights;
             foreach (var light in c.localShadows)
                 if (GeometryUtility.TestPlanesAABB(planes, light.range)) calls += (long)light.casterSlots * light.passes;
             if (c.doublesDrawCalls) calls *= 2;
-            return new ViewDirection
+            dir.tris = tris;
+            dir.drawCalls = (int)Math.Min(int.MaxValue, calls);
+            dir.transparentPercent = (float)Math.Round(cover * 100.0, 1);
+            return dir;
+        }
+
+        // Why a renderer is not counted in this view, in the order the estimate checks: estimate camera layer
+        // and cull distance, LOD level, frustum. Walls are checked by the caller afterwards.
+        static Excl Reason(ViewCache c, Item it, Vector3 eye, int[] levels, Plane[] planes)
+        {
+            if (((1 << it.layer) & c.cullingMask) == 0) return Excl.Layer;
+            if (c.layerCull != null && it.layer < c.layerCull.Length && c.layerCull[it.layer] > 0f &&
+                it.bounds.SqrDistance(eye) > c.layerCull[it.layer] * c.layerCull[it.layer]) return Excl.Layer;
+            if (it.group >= 0)
             {
-                yaw = yaw,
-                tris = tris,
-                drawCalls = (int)Math.Min(int.MaxValue, calls),
-                transparentPercent = (float)Math.Round(cover * 100.0, 1)
-            };
+                int level = levels[it.group];
+                if (level < 0 || (it.lodMask & (1 << level)) == 0) return Excl.Lod;
+            }
+            return GeometryUtility.TestPlanesAABB(planes, it.bounds) ? Excl.None : Excl.Frustum;
         }
 
         static bool Visible(ViewCache c, Item it, Vector3 eye, int[] levels, Plane[] planes)
         {
-            if (((1 << it.layer) & c.cullingMask) == 0) return false;
-            if (c.layerCull != null && it.layer < c.layerCull.Length && c.layerCull[it.layer] > 0f &&
-                it.bounds.SqrDistance(eye) > c.layerCull[it.layer] * c.layerCull[it.layer]) return false;
-            if (it.group >= 0)
-            {
-                int level = levels[it.group];
-                if (level < 0 || (it.lodMask & (1 << level)) == 0) return false;
-            }
-            return GeometryUtility.TestPlanesAABB(planes, it.bounds);
+            return Reason(c, it, eye, levels, planes) == Excl.None;
         }
 
         // Camera at the eye looking along the yaw with zero pitch; one frustum for both eyes.
         public static Matrix4x4 ViewProjection(Vector3 eye, float yaw, float far)
         {
-            var view = Matrix4x4.Scale(new Vector3(1f, 1f, -1f)) * Matrix4x4.TRS(eye, Quaternion.Euler(0f, yaw, 0f), Vector3.one).inverse;
+            return ViewProjection(eye, yaw, 0f, far);
+        }
+
+        public static Matrix4x4 ViewProjection(Vector3 eye, float yaw, float pitch, float far)
+        {
+            var view = Matrix4x4.Scale(new Vector3(1f, 1f, -1f)) * Matrix4x4.TRS(eye, Quaternion.Euler(pitch, yaw, 0f), Vector3.one).inverse;
             var projection = Matrix4x4.Perspective(FieldOfView, Aspect, VRBudgets.ViewNear, far);
             return projection * view;
         }
@@ -284,21 +545,34 @@ namespace UnityTools.SceneOptimization
 
         // An object is behind a wall when rays from the eye to its centre and top corners all hit colliders of other
         // objects first. Without colliders on walls nothing is hidden.
-        static Func<int, bool> WallTest(ViewCache c, Vector3 eye)
+        static Func<int, bool> WallTest(ViewCache c, Vector3 eye, CancelState cancel = null)
         {
             var known = new Dictionary<int, bool>();
-            var hits = new RaycastHit[16];
+            var hits = new RaycastHit[128];
             return i =>
             {
                 bool hidden;
                 if (known.TryGetValue(i, out hidden)) return hidden;
-                hidden = Behind(c.items[i], eye, hits);
+                if (cancel != null && cancel.Check()) return false;
+                hidden = Behind(c, c.items[i], eye, hits);
                 known[i] = hidden;
                 return hidden;
             };
         }
 
-        static bool Behind(Item it, Vector3 eye, RaycastHit[] hits)
+        // A collider on the renderer itself, on a parent (a prefab root carries it, the renderer sits on a
+        // child) or anywhere inside the same prefab instance does not hide its own renderer.
+        public static bool OwnCollider(Collider collider, Transform root)
+        {
+            if (collider == null || root == null) return false;
+            var t = collider.transform;
+            if (t == root || t.IsChildOf(root) || root.IsChildOf(t)) return true;
+            var mine = PrefabUtility.GetNearestPrefabInstanceRoot(root.gameObject);
+            var theirs = PrefabUtility.GetNearestPrefabInstanceRoot(t.gameObject);
+            return mine != null && theirs != null && mine == theirs;
+        }
+
+        static bool Behind(ViewCache c, Item it, Vector3 eye, RaycastHit[] hits)
         {
             var b = it.bounds;
             var targets = new[]
@@ -313,9 +587,10 @@ namespace UnityTools.SceneOptimization
                 float distance = direction.magnitude;
                 if (distance < 0.05f) return false;
                 int n = Physics.RaycastNonAlloc(eye, direction / distance, hits, distance - 0.02f, ~0, QueryTriggerInteraction.Ignore);
+                if (n >= hits.Length) c.wallOverflow = true;
                 bool blocked = false;
                 for (int k = 0; k < n && !blocked; k++)
-                    if (!hits[k].collider.transform.IsChildOf(it.root)) blocked = true;
+                    if (!OwnCollider(hits[k].collider, it.root)) blocked = true;
                 if (!blocked) return false;
             }
             return true;
@@ -324,23 +599,54 @@ namespace UnityTools.SceneOptimization
         // ---- what is heavy here ----
 
         // What the direction of the viewpoint sees, grouped by source prefab or model, heaviest first.
-        public static List<HeavyEntry> Heavy(Viewpoint p, int directionIndex, VRBudgets budgets, bool walls, bool byDrawCalls)
+        // A shared collection (the estimate's own) avoids collecting the scenes again.
+        public static List<HeavyEntry> Heavy(Viewpoint p, int directionIndex, VRBudgets budgets, bool walls, bool byDrawCalls, ViewCache shared = null)
+        {
+            var diag = Diagnostics(p, directionIndex, budgets, walls, shared);
+            var list = diag.counted;
+            if (diag.countedItems == 0) return list;
+            return (byDrawCalls
+                    ? list.OrderByDescending(e => e.drawCalls).ThenByDescending(e => e.tris)
+                    : list.OrderByDescending(e => e.tris).ThenByDescending(e => e.drawCalls))
+                .Take(VRBudgets.HeavyTop).ToList();
+        }
+
+        // Counted and excluded of one direction, with reasons: the diagnostics breakdown of the same pass
+        // that "What is heavy here" is built from, so the two always agree.
+        public static DirectionDiagnostics Diagnostics(Viewpoint p, int directionIndex, VRBudgets budgets, bool walls, ViewCache shared = null)
         {
             UseHeadset(budgets.Headset);
-            var list = new List<HeavyEntry>();
-            if (!p.Estimated || directionIndex < 0 || directionIndex >= p.directions.Count) return list;
-            var c = Collect();
+            var diag = new DirectionDiagnostics();
+            if (p == null || !p.Estimated || directionIndex < 0 || directionIndex >= p.directions.Count) return diag;
+            var c = shared ?? lastCache ?? Collect("", null);
             if (walls) Physics.SyncTransforms();
             var eye = p.position;
             var levels = LevelsFor(c, eye);
-            var seen = new List<int>();
-            var yaw = p.directions[directionIndex].yaw;
-            Evaluate(c, eye, yaw, levels, walls ? WallTest(c, eye) : null, 0, seen);
-            var viewProj = ViewProjection(eye, yaw, c.far);
+            var dir = p.directions[directionIndex];
+            var viewProj = ViewProjection(eye, dir.yaw, dir.pitch, c.far);
+            var standard = ViewProjection(eye, dir.yaw, dir.pitch, c.far);
+            var planes = GeometryUtility.CalculateFrustumPlanes(standard);
+            var hidden = walls ? WallTest(c, eye) : null;
+            var list = new List<HeavyEntry>();
             var byKey = new Dictionary<string, HeavyEntry>();
-            foreach (var i in seen)
+            diag.exclInactive = c.inactiveCount;
+            for (int i = 0; i < c.items.Count; i++)
             {
                 var it = c.items[i];
+                var reason = Reason(c, it, eye, levels, planes);
+                string key = reason == Excl.Layer ? "layer" : reason == Excl.Lod ? "lod" : reason == Excl.Frustum ? "frustum" : null;
+                if (key == null && hidden != null && hidden(i)) key = "walls";
+                if (key != null)
+                {
+                    if (key == "layer") diag.exclLayer++;
+                    else if (key == "lod") diag.exclLod++;
+                    else if (key == "frustum") diag.exclFrustum++;
+                    else diag.exclWalls++;
+                    AddExcluded(diag, key, it);
+                    continue;
+                }
+                diag.countedItems++;
+                diag.countedBounds.Add(it.bounds);
                 HeavyEntry entry;
                 if (!byKey.TryGetValue(it.sourceKey, out entry))
                 {
@@ -366,10 +672,83 @@ namespace UnityTools.SceneOptimization
                 if (it.casts && size < VRBudgets.SmallShadowMeters) Mark(entry, "shadow");
                 if (it.transparent && share > VRBudgets.LargeTransparentShare) Mark(entry, "transparent");
             }
-            return (byDrawCalls
-                    ? list.OrderByDescending(e => e.drawCalls).ThenByDescending(e => e.tris)
-                    : list.OrderByDescending(e => e.tris).ThenByDescending(e => e.drawCalls))
-                .Take(VRBudgets.HeavyTop).ToList();
+            diag.counted = list;
+            diag.wallsApprox = c.wallOverflow;
+            return diag;
+        }
+
+        static void AddExcluded(DirectionDiagnostics diag, string reason, Item it)
+        {
+            List<GameObject> objects;
+            if (!diag.excluded.TryGetValue(reason, out objects)) diag.excluded[reason] = objects = new List<GameObject>();
+            if (it.renderer != null && !objects.Contains(it.renderer.gameObject)) objects.Add(it.renderer.gameObject);
+            List<Bounds> bounds;
+            if (!diag.excludedBounds.TryGetValue(reason, out bounds)) diag.excludedBounds[reason] = bounds = new List<Bounds>();
+            bounds.Add(it.bounds);
+        }
+
+        // Sources ranked by their total contribution over the worst directions of every estimated viewpoint:
+        // one row per source with its viewpoint and copy counts, heaviest total first.
+        public static List<CulpritEntry> GlobalCulprits(ViewpointSet set, VRBudgets budgets, bool walls, ViewCache shared = null)
+        {
+            var ranked = new List<CulpritEntry>();
+            if (set == null) return ranked;
+            var c = shared ?? lastCache ?? Collect(set.estimateCameraName);
+            var byKey = new Dictionary<string, CulpritEntry>();
+            foreach (var p in set.points.Where(x => x.Estimated))
+            {
+                var entries = Heavy(p, p.worst, budgets, walls, false, c);
+                foreach (var e in entries)
+                {
+                    CulpritEntry culprit;
+                    if (!byKey.TryGetValue(e.key, out culprit))
+                    {
+                        culprit = new CulpritEntry { key = e.key, label = e.label };
+                        byKey[e.key] = culprit;
+                        ranked.Add(culprit);
+                    }
+                    culprit.viewpoints++;
+                    culprit.copies += e.copies;
+                    culprit.tris += e.tris;
+                    culprit.drawCalls += e.drawCalls;
+                    culprit.transparentPercent += e.transparentPercent;
+                    foreach (var mark in e.marks) if (!culprit.marks.Contains(mark)) culprit.marks.Add(mark);
+                    foreach (var o in e.objects) if (o != null && !culprit.objects.Contains(o)) culprit.objects.Add(o);
+                }
+            }
+            foreach (var culprit in ranked) SavingOf(culprit);
+            return ranked.OrderByDescending(x => x.tris).ThenByDescending(x => x.drawCalls).ToList();
+        }
+
+        // Approximate saving of the obvious remedy for a culprit's marks, marked ≈ by the caller: LOD for a
+        // no-LOD or far-but-LOD0 source, no shadow casting for a small caster, opaque for a large transparent.
+        public static void SavingOf(CulpritEntry culprit)
+        {
+            culprit.savingTris = 0;
+            culprit.savingDrawCalls = 0;
+            culprit.remedy = "";
+            if (culprit.marks.Contains("nolod") || culprit.marks.Contains("far"))
+            {
+                culprit.savingTris = culprit.tris * 6 / 10;
+                culprit.savingDrawCalls = culprit.drawCalls * 3 / 10;
+                culprit.remedy = culprit.marks.Contains("nolod") ? "nolod" : "far";
+            }
+            else if (culprit.marks.Contains("shadow"))
+            {
+                culprit.savingDrawCalls = culprit.drawCalls / 2;
+                culprit.remedy = "shadow";
+            }
+            else if (culprit.marks.Contains("transparent"))
+            {
+                culprit.savingDrawCalls = culprit.drawCalls / 3;
+                culprit.remedy = "transparent";
+            }
+        }
+
+        // Recommendations sorted by the larger effect first.
+        public static List<CulpritEntry> Recommendations(IEnumerable<CulpritEntry> culprits)
+        {
+            return (culprits ?? new List<CulpritEntry>()).Where(c => c.Effect > 0).OrderByDescending(c => c.Effect).ToList();
         }
 
         static void Mark(HeavyEntry entry, string mark)
@@ -379,26 +758,47 @@ namespace UnityTools.SceneOptimization
 
         // ---- data of the scenes ----
 
-        static ViewCache Collect()
+        public static ViewCache Collect()
+        {
+            return Collect("", null);
+        }
+
+        public static ViewCache Collect(string chosenCamera)
+        {
+            return Collect(chosenCamera ?? "", null);
+        }
+
+        static ViewCache Collect(string chosenCamera, CancelState cancel)
         {
             var c = new ViewCache();
             var quality = QualitySnapshot.Capture();
+            c.qualityName = quality.name;
             c.lodBias = quality.lodBias;
             c.maximumLodLevel = quality.maximumLODLevel;
             c.shadowDistance = quality.shadowDistance;
             c.cascades = Mathf.Max(1, quality.shadowCascades);
             c.doublesDrawCalls = XrInfo.Detect().DoublesDrawCalls;
-            var vr = ViewpointPlacer.VrCamera();
+            c.headsetId = "";
+            string usedName;
+            bool fallback;
+            var vr = ResolveCamera(chosenCamera, out usedName, out fallback);
+            c.cameraName = usedName;
+            c.fallback = fallback;
+            c.fov = FieldOfView;
+            c.aspect = Aspect;
             if (vr != null)
             {
                 c.far = vr.farClipPlane;
                 c.cullingMask = vr.cullingMask;
                 c.layerCull = vr.layerCullDistances;
             }
+            c.inactiveCount = InactiveRenderers();
 
             var index = new Dictionary<Renderer, Item>();
+            int seenItems = 0;
             foreach (var r in ViewpointPlacer.AllActive<Renderer>())
             {
+                if (cancel != null && ++seenItems % 64 == 0 && cancel.Check()) return c;
                 int slots = SceneAuditor.SlotCount(r);
                 if (slots == 0) continue;
                 var mesh = AuditContext.MeshOf(r);
@@ -420,6 +820,7 @@ namespace UnityTools.SceneOptimization
 
             foreach (var lodGroup in ViewpointPlacer.AllActive<LODGroup>())
             {
+                if (cancel != null && cancel.Check()) return c;
                 var lods = lodGroup.GetLODs();
                 if (lods.Length == 0) continue;
                 var scale = lodGroup.transform.lossyScale;
@@ -445,6 +846,7 @@ namespace UnityTools.SceneOptimization
             bool shadowsOn = quality.shadows != ShadowQuality.Disable;
             foreach (var light in ViewpointPlacer.AllActive<Light>())
             {
+                if (cancel != null && cancel.Check()) return c;
                 if (light.lightmapBakeType == LightmapBakeType.Baked) continue;
                 bool local = light.type == LightType.Point || light.type == LightType.Spot;
                 if (local && light.renderMode != LightRenderMode.ForceVertex) pixelLights.Add(light);
@@ -468,6 +870,15 @@ namespace UnityTools.SceneOptimization
                     it.pixelLights = Mathf.Min(n, quality.pixelLightCount);
                 }
             return c;
+        }
+
+        // Renderers the collection skips because they are inactive or disabled, counted for the diagnostics.
+        static int InactiveRenderers()
+        {
+            int n = 0;
+            foreach (var r in ViewpointPlacer.AllEverywhere<Renderer>())
+                if (!AuditContext.IsActive(r)) n++;
+            return n;
         }
 
         // Source of a renderer for grouping: its prefab or model asset, else its mesh asset, else the object name.

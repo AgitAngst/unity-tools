@@ -241,15 +241,17 @@ namespace UnityTools.SceneOptimization
         static void AddEstimate(HistoryPoint point, ViewpointSet set, VRBudgets b, HistoryPoint previous)
         {
             if (!set.HasEstimate || (previous != null && previous.vpTime == set.estimatedAt)) return;
-            var estimated = set.points.Where(p => p.Estimated).ToList();
-            var worst = estimated.OrderByDescending(p => p.Worst.drawCalls).ThenByDescending(p => p.Worst.tris).First();
+            // Separate maxima over the viewpoints that count for the frame budget (inside the active zone),
+            // each metric on its own (3.1.0); the level looks at every direction.
+            var eligible = set.points.Where(p => p.Estimated && !set.OutsideZone(p)).ToList();
+            if (eligible.Count == 0) return;
             point.hasViewpoints = true;
             point.vpTime = set.estimatedAt;
-            point.vpCount = estimated.Count;
-            point.vpOver = estimated.Count(p => ViewpointEstimator.LevelOf(p.Worst, b) != null);
-            point.vpTris = worst.Worst.tris;
-            point.vpDrawCalls = worst.Worst.drawCalls;
-            point.vpTransparent = worst.Worst.transparentPercent;
+            point.vpCount = eligible.Count;
+            point.vpOver = eligible.Count(p => ViewpointEstimator.LevelOfPoint(p, b) != null);
+            point.vpTris = eligible.Max(p => ViewpointEstimator.MaxTris(p));
+            point.vpDrawCalls = eligible.Max(p => ViewpointEstimator.MaxDrawCalls(p));
+            point.vpTransparent = eligible.Max(p => ViewpointEstimator.MaxTransparent(p));
         }
 
         static void AddTour(HistoryPoint point, ViewpointSet set, VRBudgets b, HistoryPoint previous)

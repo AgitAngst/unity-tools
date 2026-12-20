@@ -178,7 +178,7 @@ namespace UnityTools.SceneOptimization
         // Every scene on its own, then one result. interactive — the editor of the user: modified scenes are saved first,
         // the open scenes come back afterwards, and the open ones among the paths are checked last as they are, so that
         // their rows can be fixed. afterEach gets every part (history, viewpoints). Null when nothing was checked.
-        public static AuditResult RunScenes(IList<string> paths, VRBudgets budgets, bool interactive, ScopeKind kind, Action<AuditResult> afterEach)
+        public static AuditResult RunScenes(IList<string> paths, VRBudgets budgets, bool interactive, ScopeKind kind, Action<AuditResult> afterEach, Action<string> beforeEach = null)
         {
             // A scene named twice is checked once.
             paths = paths.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -188,6 +188,7 @@ namespace UnityTools.SceneOptimization
                 foreach (var path in paths)
                 {
                     EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+                    if (beforeEach != null) beforeEach(path);
                     var part = SceneAuditor.RunFullAudit(budgets, false);
                     if (part == null) continue;
                     Tag(part);
@@ -221,6 +222,7 @@ namespace UnityTools.SceneOptimization
                         break;
                     }
                     EditorSceneManager.OpenScene(closed[i], OpenSceneMode.Single);
+                    if (beforeEach != null) beforeEach(closed[i]);
                     var part = SceneAuditor.RunFullAudit(budgets, false);
                     if (part == null) continue;
                     Tag(part);
@@ -236,6 +238,7 @@ namespace UnityTools.SceneOptimization
             }
             if (!cancelled && open.Count > 0)
             {
+                if (beforeEach != null) foreach (var path in open) beforeEach(path);
                 var part = RunOpen(open, budgets);
                 if (part != null)
                 {

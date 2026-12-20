@@ -32,6 +32,14 @@ namespace UnityTools.SceneOptimization
         readonly HashSet<string> vpPicked = new HashSet<string>();
         List<HeavyEntry> vpHeavy;
         string vpHeavyKey = "";
+        // Run-wide directions override (-1: each viewpoint's own choice) and the diagnostics highlight (3.1.0).
+        [SerializeField] int vpRunMode = -1;
+        [SerializeField] bool vpHighlight;
+        [SerializeField] string vpHighlightReason = "walls";
+        DirectionDiagnostics vpDiag;
+        string vpDiagKey = "";
+        List<CulpritEntry> vpCulprits;
+        string vpCulpritsKey = "";
         ViewpointPlacer.Survey vpSurvey;
         Rect vpPlaceButton;
         bool vpDirty;
@@ -51,6 +59,9 @@ namespace UnityTools.SceneOptimization
             SceneView.duringSceneGui -= OnShadowsSceneGui;
             Undo.undoRedoPerformed -= OnViewpointsUndo;
             ViewpointTour.Changed -= OnTourChanged;
+            // Unsaved viewpoint moves are flushed, not lost, when the window closes (3.1.0).
+            if (vpSet != null && vpDirty) vpSet.Save();
+            vpDirty = false;
             if (vpSet != null) DestroyImmediate(vpSet);
             vpSet = null;
         }
@@ -75,11 +86,18 @@ namespace UnityTools.SceneOptimization
             var scenes = ViewpointSet.LoadedScenePaths();
             var file = ViewpointSet.FileFor(scenes);
             if (vpSet != null && vpSetFile == file) return vpSet;
+            // A new scene set flushes pending moves of the old one first (3.1.0).
+            if (vpSet != null && vpDirty) vpSet.Save();
+            vpDirty = false;
             if (vpSet != null) DestroyImmediate(vpSet);
             vpSet = ViewpointSet.Load(scenes);
             vpSetFile = file;
+            // The walls toggle lives in the set: table, Heavy, audit, history and report read the same mode.
+            vpWalls = vpSet.walls;
             vpPicked.Clear();
             vpHeavy = null;
+            vpDiag = null;
+            vpCulprits = null;
             vpSurvey = null;
             vpShown = VpPageSize;
             return vpSet;
@@ -94,6 +112,7 @@ namespace UnityTools.SceneOptimization
             GUILayout.Space(8f);
             EditorGUILayout.EndHorizontal();
             DrawViewpointsToolbar(set);
+            DrawViewpointsControls(set);
             DrawTourBar();
             if (set.points.Count == 0)
             {
@@ -115,6 +134,7 @@ namespace UnityTools.SceneOptimization
                 DrawViewpointsSelectionBar(set);
                 DrawViewpointsTable(set);
                 DrawViewpointDetails(set);
+                DrawCulprits(set);
             }
             GUILayout.Space(6f);
             EditorGUILayout.BeginHorizontal();
@@ -185,8 +205,54 @@ namespace UnityTools.SceneOptimization
                 EditorApplication.delayCall += SaveViewpointsCsv;
             EditorGUI.EndDisabledGroup();
             GUILayout.FlexibleSpace();
-            vpWalls = GUILayout.Toggle(vpWalls, walls, button, GUILayout.ExpandWidth(false));
+            bool wallsNow = GUILayout.Toggle(vpWalls, walls, button, GUILayout.ExpandWidth(false));
+            if (wallsNow != vpWalls)
+            {
+                // Stored in the set at once; the shown estimate keeps its own provenance mode until re-estimated.
+                vpWalls = wallsNow;
+                set.walls = wallsNow;
+                set.Save();
+            }
             vpOnlyOver = GUILayout.Toggle(vpOnlyOver, onlyOver, button, GUILayout.ExpandWidth(false));
+            EditorGUILayout.EndHorizontal();
+        }
+
+        // Run-wide directions mode and the explicit estimate camera (3.1.0), with the fallback and
+        // walls-mismatch warnings right where the numbers are read.
+        void DrawViewpointsControls(ViewpointSet set)
+        {
+            if (set.points.Count == 0) return;
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Space(8f);
+            GUILayout.Label(Strings.Get("ui.vp.mode"), EditorStyles.miniLabel, GUILayout.ExpandWidth(false));
+            var modes = new[] { Strings.Get("ui.vp.mode.both"), Strings.Get("ui.vp.mode.own"), Strings.Get("ui.vp.mode.around") };
+            int shown = vpRunMode < 0 ? 0 : vpRunMode + 1;
+            string[] options = new[] { Strings.Get("ui.vp.mode.both") + " (" + Strings.Get("ui.vp.mode") + ")" }.Concat(modes).ToArray();
+            // options[0] is the per-viewpoint choice; 1..3 are the run-wide overrides in enum order.
+            int picked = EditorGUILayout.Popup(shown, options, GUILayout.Width(150f));
+            vpRunMode = picked == 0 ? -1 : picked - 1;
+            GUILayout.Space(10f);
+            GUILayout.Label(Strings.Get("ui.vp.camera"), EditorStyles.miniLabel, GUILayout.ExpandWidth(false));
+            var names = new List<string> { "" };
+            foreach (var camera in ViewpointPlacer.AllActive<Camera>()) if (!names.Contains(camera.name)) names.Add(camera.name);
+            int camIndex = Math.Max(0, names.IndexOf(set.estimateCameraName ?? ""));
+            var camLabels = names.Select(n => n.Length == 0 ? Strings.Get("ui.vp.camera.auto") : n).ToArray();
+            int camPicked = EditorGUILayout.Popup(camIndex, camLabels, GUILayout.Width(150f));
+            if (camPicked != camIndex)
+            {
+                Undo.RecordObject(set, "Estimate Camera");
+                set.estimateCameraName = names[camPicked];
+                set.Save();
+                vpHeavy = null;
+                vpDiag = null;
+                vpCulprits = null;
+            }
+            GUILayout.FlexibleSpace();
+            if (set.estimateFallback && set.HasEstimate)
+                GUILayout.Label(Strings.Get("ui.vp.camera.fallback"), EditorStyles.miniLabel, GUILayout.ExpandWidth(false));
+            if (set.HasEstimate && vpWalls != set.estimateWalls)
+                GUILayout.Label(Strings.Get("ui.vp.walls.mismatch"), EditorStyles.miniLabel, GUILayout.ExpandWidth(false));
+            GUILayout.Space(8f);
             EditorGUILayout.EndHorizontal();
         }
 
@@ -225,10 +291,11 @@ namespace UnityTools.SceneOptimization
             if (estimated.Count == 0) summary = Strings.Format("ui.vp.summary.notEstimated", set.points.Count);
             else
             {
-                int over = estimated.Count(p => ViewpointEstimator.LevelOf(p.Worst, budgets) != null);
+                int over = estimated.Count(p => ViewpointEstimator.LevelOfPoint(p, budgets) != null);
                 var worst = estimated.OrderByDescending(p => p.Worst.drawCalls).ThenByDescending(p => p.Worst.tris).First();
                 summary = Strings.Format("ui.vp.summary", set.points.Count, over, worst.Name, FormatNumber(worst.Worst.drawCalls));
             }
+            var eligible = estimated.Where(p => !set.OutsideZone(p)).ToList();
             var parts = new List<string>();
             var kinds = new[]
             {
@@ -253,6 +320,18 @@ namespace UnityTools.SceneOptimization
                 parts.Add(Strings.Get(set.estimateWalls ? "ui.vp.walls.on" : "ui.vp.walls.off"));
             }
             if (set.placedStep > set.placement.step + 0.01f) parts.Add(Strings.Format("ui.vp.stepGrown", FormatNumber(Math.Round(set.placedStep, 1))));
+            if (eligible.Count > 0)
+            {
+                var leaders = ViewpointEstimator.Leaders(eligible);
+                if (leaders.byTris != null) parts.Add(Strings.Format("ui.vp.leader.tris", leaders.byTris.Name));
+                if (leaders.byDrawCalls != null) parts.Add(Strings.Format("ui.vp.leader.dc", leaders.byDrawCalls.Name));
+                if (leaders.byTransparent != null) parts.Add(Strings.Format("ui.vp.leader.transparent", leaders.byTransparent.Name));
+            }
+            int excludedZone = estimated.Count - eligible.Count;
+            if (excludedZone > 0) parts.Add(Strings.Format("ui.vp.zoneExcluded", excludedZone));
+            if (set.partialAt.Length > 0 && set.partialIds.Count > 0)
+                parts.Add(Strings.Format("ui.vp.partial", set.partialIds.Count, set.points.Count));
+            if (set.HasEstimate && set.estimateFallback) parts.Add(Strings.Get("ui.vp.camera.fallback"));
             DrawSummaryRow(summary, string.Join("  ·  ", parts.ToArray()));
         }
 
@@ -286,7 +365,7 @@ namespace UnityTools.SceneOptimization
         List<Viewpoint> SortedViewpoints(ViewpointSet set)
         {
             return set.points
-                .OrderBy(p => !p.Estimated ? 3 : RankOf(ViewpointEstimator.LevelOf(p.Worst, budgets)))
+                .OrderBy(p => !p.Estimated ? 3 : RankOf(ViewpointEstimator.LevelOfPoint(p, budgets)))
                 .ThenByDescending(p => p.Estimated ? p.Worst.drawCalls : 0)
                 .ThenByDescending(p => p.Estimated ? p.Worst.tris : 0)
                 .ToList();
@@ -322,7 +401,7 @@ namespace UnityTools.SceneOptimization
         void DrawViewpointsTable(ViewpointSet set)
         {
             var rows = SortedViewpoints(set);
-            if (vpOnlyOver) rows = rows.Where(p => p.Estimated && ViewpointEstimator.LevelOf(p.Worst, budgets) != null).ToList();
+            if (vpOnlyOver) rows = rows.Where(p => p.Estimated && ViewpointEstimator.LevelOfPoint(p, budgets) != null).ToList();
             var head = Padded(GUILayoutUtility.GetRect(0f, 20f, GUILayout.ExpandWidth(true)));
             var headCells = ViewpointColumns(head);
             if (rows.Count > 0)
@@ -357,7 +436,7 @@ namespace UnityTools.SceneOptimization
         void DrawViewpointRow(Viewpoint p, int index)
         {
             var rect = Padded(GUILayoutUtility.GetRect(0f, 22f, GUILayout.ExpandWidth(true)));
-            var level = p.Estimated ? ViewpointEstimator.LevelOf(p.Worst, budgets) : null;
+            var level = p.Estimated ? ViewpointEstimator.LevelOfPoint(p, budgets) : null;
             bool selected = p.id == vpSelectedId;
             if (Event.current.type == EventType.Repaint)
             {
@@ -389,9 +468,14 @@ namespace UnityTools.SceneOptimization
             }
             else
             {
-                Cell(cells[3], FormatNumber(w.tris), ValueColor(w.tris, budgets.sceneTrisWarning, budgets.sceneTrisCritical));
-                Cell(cells[4], FormatNumber(w.drawCalls), ValueColor(w.drawCalls, budgets.drawCallsWarning, budgets.drawCallsCritical));
-                Cell(cells[5], FormatNumber(w.transparentPercent) + " %", ValueColor(w.transparentPercent, budgets.transparentWarningPercent, budgets.transparentCriticalPercent));
+                // Each metric shows its own maximum over the directions (3.1.0); the last column names the
+                // worst-by-draw-calls direction those numbers mostly come from.
+                long maxTris = ViewpointEstimator.MaxTris(p);
+                int maxDc = ViewpointEstimator.MaxDrawCalls(p);
+                float maxTransp = ViewpointEstimator.MaxTransparent(p);
+                Cell(cells[3], FormatNumber(maxTris), ValueColor(maxTris, budgets.sceneTrisWarning, budgets.sceneTrisCritical));
+                Cell(cells[4], FormatNumber(maxDc), ValueColor(maxDc, budgets.drawCallsWarning, budgets.drawCallsCritical));
+                Cell(cells[5], FormatNumber(maxTransp) + " %", ValueColor(maxTransp, budgets.transparentWarningPercent, budgets.transparentCriticalPercent));
                 Cell(cells[6], DirectionLabel(w.yaw), null);
             }
             // A click anywhere else on the row selects it too.
@@ -447,17 +531,35 @@ namespace UnityTools.SceneOptimization
             if (vpSelectedId != p.id) vpDirection = -1;
             vpSelectedId = p.id;
             vpHeavy = null;
-            if (look) LookFrom(p.position, ShownYaw(p));
+            if (look) LookFrom(p.position, ShownYaw(p), ShownPitch(p));
             Repaint();
             SceneView.RepaintAll();
+        }
+
+        // Pitch of the direction shown for a viewpoint: the measured one in the tour, else the estimate's.
+        float ShownPitch(Viewpoint p)
+        {
+            if (vpMeasured && vpSet != null)
+            {
+                var m = TourOf(vpSet).Find(p.id);
+                int md = MeasuredDirectionOf(m);
+                if (md >= 0) return m.directions[md].pitch;
+            }
+            int d = DirectionOf(p);
+            return d >= 0 ? p.directions[d].pitch : p.pitch;
         }
 
         // Puts the Scene view camera at the eye looking along the yaw; the Scene view field of view is not changed.
         static void LookFrom(Vector3 eye, float yaw)
         {
+            LookFrom(eye, yaw, 0f);
+        }
+
+        static void LookFrom(Vector3 eye, float yaw, float pitch)
+        {
             var view = SceneView.lastActiveSceneView;
             if (view == null) return;
-            var rotation = Quaternion.Euler(0f, yaw, 0f);
+            var rotation = Quaternion.Euler(pitch, yaw, 0f);
             const float distance = 1f;
             float size = distance * Mathf.Sin(view.cameraSettings.fieldOfView * 0.5f * Mathf.Deg2Rad);
             view.LookAt(eye + rotation * Vector3.forward * distance, rotation, size, false, false);
@@ -484,6 +586,8 @@ namespace UnityTools.SceneOptimization
             EditorGUI.EndDisabledGroup();
             GUILayout.Space(8f);
             EditorGUILayout.EndHorizontal();
+            DrawPointMode(set, p);
+            DrawCompareLine(p);
             if (!p.Estimated)
             {
                 EditorGUILayout.BeginHorizontal();
@@ -499,6 +603,8 @@ namespace UnityTools.SceneOptimization
             {
                 EditorGUILayout.BeginVertical(GUILayout.Width(344f));
                 DrawDirections(p);
+                GUILayout.Space(10f);
+                DrawDiagnostics(p);
                 EditorGUILayout.EndVertical();
                 GUILayout.Space(16f);
                 EditorGUILayout.BeginVertical();
@@ -511,10 +617,166 @@ namespace UnityTools.SceneOptimization
                 DrawDirections(p);
                 GUILayout.Space(10f);
                 DrawHeavy(p);
+                GUILayout.Space(10f);
+                DrawDiagnostics(p);
                 EditorGUILayout.EndVertical();
             }
             GUILayout.Space(8f);
             EditorGUILayout.EndHorizontal();
+        }
+
+        // The viewpoint's own directions mode (3.1.0); automatic viewpoints have no own direction to choose.
+        void DrawPointMode(ViewpointSet set, Viewpoint p)
+        {
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Space(8f);
+            GUILayout.Label(new GUIContent(Strings.Get("ui.vp.mode"), Strings.Get("ui.vp.mode.tip")), EditorStyles.miniLabel, GUILayout.ExpandWidth(false));
+            var options = new[] { Strings.Get("ui.vp.mode.both"), Strings.Get("ui.vp.mode.own"), Strings.Get("ui.vp.mode.around") };
+            int current = p.hasYaw ? (int)p.dirMode : (int)ViewDirectionMode.Around;
+            EditorGUI.BeginDisabledGroup(!p.hasYaw || ViewpointTour.IsRunning);
+            int picked = EditorGUILayout.Popup(current, options, GUILayout.Width(140f));
+            EditorGUI.EndDisabledGroup();
+            if (picked != current && p.hasYaw)
+            {
+                Undo.RecordObject(set, "Viewpoint Directions");
+                p.dirMode = (ViewDirectionMode)picked;
+                p.ClearEstimate();
+                vpHeavy = null;
+                vpDiag = null;
+                vpCulprits = null;
+                set.Save();
+                Repaint();
+                SceneView.RepaintAll();
+            }
+            GUILayout.Space(8f);
+            EditorGUILayout.EndHorizontal();
+        }
+
+        void DrawCompareLine(Viewpoint p)
+        {
+            if (!p.Estimated && !p.hasPrev) return;
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Space(8f);
+            if (p.hasPrev)
+            {
+                GUILayout.Label(Strings.Format("ui.vp.prev", FormatNumber(p.prevDrawCalls), FormatNumber(p.prevTris), DirectionLabel(p.prevYaw)), EditorStyles.miniLabel);
+                GUILayout.Label(Strings.Format("ui.vp.prev.now", FormatNumber(p.Worst != null ? p.Worst.drawCalls : 0), FormatNumber(p.Worst != null ? p.Worst.tris : 0)), EditorStyles.miniLabel);
+            }
+            else GUILayout.Label(Strings.Get("ui.vp.prev.none"), EditorStyles.miniLabel);
+            GUILayout.Space(8f);
+            EditorGUILayout.EndHorizontal();
+        }
+
+        // Counted and excluded of the shown direction, with reasons (3.1.0), plus the Scene view highlight toggle.
+        void DrawDiagnostics(Viewpoint p)
+        {
+            int d = DirectionOf(p);
+            if (d < 0) return;
+            var dir = p.directions[d];
+            GUILayout.Label(Strings.Get("ui.vp.diag.title"), EditorStyles.boldLabel);
+            if (!dir.hasDiag)
+            {
+                GUILayout.Label(Strings.Get("ui.vp.prev.none"), wrapMini);
+                return;
+            }
+            var lines = new List<string>();
+            int total = dir.exclFrustum + dir.exclLod + dir.exclLayer + dir.exclWalls + dir.exclInactive;
+            if (total == 0) lines.Add(Strings.Get("ui.vp.diag.none"));
+            if (dir.exclFrustum > 0) lines.Add(Strings.Format("ui.vp.diag.frustum", FormatNumber(dir.exclFrustum)));
+            if (dir.exclLod > 0) lines.Add(Strings.Format("ui.vp.diag.lod", FormatNumber(dir.exclLod)));
+            if (dir.exclLayer > 0) lines.Add(Strings.Format("ui.vp.diag.layer", FormatNumber(dir.exclLayer)));
+            if (dir.exclWalls > 0) lines.Add(Strings.Format("ui.vp.diag.walls", FormatNumber(dir.exclWalls)));
+            if (dir.exclInactive > 0) lines.Add(Strings.Format("ui.vp.diag.inactive", FormatNumber(dir.exclInactive)));
+            if (dir.wallsApprox) lines.Add(Strings.Get("ui.vp.diag.wallsApprox"));
+            // Objects hidden by walls, named so nothing vanishes silently.
+            var diag = DiagnosticsOf(p, d);
+            if (diag != null)
+            {
+                var hiddenByWalls = diag.Of("walls");
+                if (hiddenByWalls.Count > 0)
+                {
+                    var names = hiddenByWalls.Take(5).Select(o => o != null ? o.name : "?").ToArray();
+                    lines.Add(string.Join(", ", names));
+                }
+            }
+            foreach (var line in lines) GUILayout.Label(line, wrapMini);
+            EditorGUILayout.BeginHorizontal();
+            bool on = GUILayout.Toggle(vpHighlight, new GUIContent(Strings.Get("ui.vp.highlight"), Strings.Get("ui.vp.highlight.tip")), EditorStyles.miniButton, GUILayout.ExpandWidth(false));
+            if (on != vpHighlight) { vpHighlight = on; SceneView.RepaintAll(); }
+            var reasons = new[] { "frustum", "lod", "layer", "walls", "inactive" };
+            EditorGUI.BeginDisabledGroup(!vpHighlight);
+            int idx = Math.Max(0, Array.IndexOf(reasons, vpHighlightReason));
+            var labels = reasons.Select(r => Strings.Get("ui.vp.diag." + r).Split(':')[0]).ToArray();
+            int picked = EditorGUILayout.Popup(idx, labels, GUILayout.Width(160f));
+            EditorGUI.EndDisabledGroup();
+            if (reasons[picked] != vpHighlightReason) { vpHighlightReason = reasons[picked]; SceneView.RepaintAll(); }
+            EditorGUILayout.EndHorizontal();
+        }
+
+        // Diagnostics of a direction, cached by the same key as "What is heavy here", on the estimate's collection.
+        DirectionDiagnostics DiagnosticsOf(Viewpoint p, int directionIndex)
+        {
+            var set = vpSet;
+            bool walls = set != null && set.HasEstimate ? set.estimateWalls : vpWalls;
+            var key = p.id + "|" + directionIndex + "|" + walls + "|" + (set != null ? set.estimatedAt : "") + "|" + budgets.Headset.id;
+            if (vpDiag != null && vpDiagKey == key) return vpDiag;
+            var shared = set != null && ViewpointEstimator.CacheMatches(set) ? ViewpointEstimator.LastCache : null;
+            vpDiag = ViewpointEstimator.Diagnostics(p, directionIndex, budgets, walls, shared);
+            vpDiagKey = key;
+            return vpDiag;
+        }
+
+        // Global culprits and recommendations by effect (3.1.0), below the viewpoint details.
+        void DrawCulprits(ViewpointSet set)
+        {
+            var estimated = set.points.Where(p => p.Estimated).ToList();
+            if (estimated.Count == 0) return;
+            bool walls = set.HasEstimate ? set.estimateWalls : vpWalls;
+            var key = set.estimatedAt + "|" + walls + "|" + budgets.Headset.id + "|" + set.partialAt;
+            if (vpCulprits == null || vpCulpritsKey != key)
+            {
+                var shared = ViewpointEstimator.CacheMatches(set) ? ViewpointEstimator.LastCache : null;
+                vpCulprits = ViewpointEstimator.GlobalCulprits(set, budgets, walls, shared);
+                vpCulpritsKey = key;
+            }
+            if (vpCulprits.Count == 0) return;
+            GUILayout.Space(10f);
+            GUILayout.Label(Strings.Get("ui.vp.culprits"), EditorStyles.boldLabel);
+            for (int i = 0; i < Math.Min(10, vpCulprits.Count); i++)
+            {
+                var c = vpCulprits[i];
+                var rect = GUILayoutUtility.GetRect(0f, 20f, GUILayout.ExpandWidth(true));
+                if (Event.current.type == EventType.Repaint)
+                    EditorGUI.DrawRect(rect, Tint(EditorGUIUtility.isProSkin ? Color.white : Color.black, i % 2 == 0 ? 0.04f : 0.07f));
+                var text = Strings.Format("ui.vp.culprits.row", c.label, FormatNumber(c.viewpoints), FormatNumber(c.copies), FormatNumber(c.tris), FormatNumber(c.drawCalls));
+                if (GUI.Button(new Rect(rect.x + 6f, rect.y + 2f, rect.width - 12f, 16f), new GUIContent(Fit(text, EditorStyles.label, rect.width - 12f), c.key), linkClipped))
+                {
+                    Selection.objects = c.objects.Where(o => o != null).Cast<UnityEngine.Object>().ToArray();
+                    if (c.objects.Count > 0 && c.objects[0] != null) EditorGUIUtility.PingObject(c.objects[0]);
+                }
+            }
+            var reco = ViewpointEstimator.Recommendations(vpCulprits);
+            if (reco.Count > 0)
+            {
+                GUILayout.Space(6f);
+                GUILayout.Label(Strings.Get("ui.vp.reco.title"), EditorStyles.boldLabel);
+                for (int i = 0; i < Math.Min(5, reco.Count); i++)
+                {
+                    var c = reco[i];
+                    string save = c.savingTris > 0 && c.savingDrawCalls > 0
+                        ? Strings.Format("ui.vp.reco.both", FormatNumber(c.savingTris), FormatNumber(c.savingDrawCalls))
+                        : c.savingTris > 0
+                            ? Strings.Format("ui.vp.reco.tris", FormatNumber(c.savingTris))
+                            : Strings.Format("ui.vp.reco.dc", FormatNumber(c.savingDrawCalls));
+                    var rect = GUILayoutUtility.GetRect(0f, 20f, GUILayout.ExpandWidth(true));
+                    var text = c.label + " — " + Strings.Get("ui.vp.reco." + c.remedy) + ": " + save;
+                    if (GUI.Button(new Rect(rect.x + 6f, rect.y + 2f, rect.width - 12f, 16f), new GUIContent(Fit(text, EditorStyles.label, rect.width - 12f), c.key), linkClipped))
+                    {
+                        Selection.objects = c.objects.Where(o => o != null).Cast<UnityEngine.Object>().ToArray();
+                        if (c.objects.Count > 0 && c.objects[0] != null) EditorGUIUtility.PingObject(c.objects[0]);
+                    }
+                }
+            }
         }
 
         void DrawDirections(Viewpoint p)
@@ -538,7 +800,7 @@ namespace UnityTools.SceneOptimization
                 if (Event.current.type == EventType.Repaint)
                     EditorGUI.DrawRect(rect, i == shown ? SelectionColor : Tint(EditorGUIUtility.isProSkin ? Color.white : Color.black, i % 2 == 0 ? 0.04f : 0.07f));
                 x = rect.x + 4f;
-                var label = DirectionLabel(d.yaw) + (i == p.worst ? "  " + Strings.Get("ui.vp.worst") : "");
+                var label = DirectionLabel(d.yaw) + (Mathf.Abs(d.pitch) > 0.5f ? " · " + Mathf.RoundToInt(d.pitch) + "°" : "") + (i == p.worst ? "  " + Strings.Get("ui.vp.worst") : "");
                 GUI.Label(new Rect(x, rect.y + 2f, widths[0] - 4f, 16f), label, i == p.worst ? EditorStyles.boldLabel : EditorStyles.label);
                 x += widths[0];
                 DirectionCell(new Rect(x, rect.y, widths[1] - 4f, rect.height), FormatNumber(d.tris), ValueColor(d.tris, budgets.sceneTrisWarning, budgets.sceneTrisCritical));
@@ -552,7 +814,7 @@ namespace UnityTools.SceneOptimization
                 {
                     vpDirection = i;
                     vpHeavy = null;
-                    LookFrom(p.position, d.yaw);
+                    LookFrom(p.position, d.yaw, d.pitch);
                     SceneView.RepaintAll();
                     e.Use();
                 }
@@ -569,10 +831,19 @@ namespace UnityTools.SceneOptimization
         void DrawHeavy(Viewpoint p)
         {
             int d = DirectionOf(p);
-            var key = p.id + "|" + d + "|" + vpByDrawCalls + "|" + vpWalls + "|" + vpSet.estimatedAt;
+            // "What is heavy here" follows the estimate's provenance walls mode, never the live toggle:
+            // a divergence is shown as a placard instead of silently switching the model (3.1.0).
+            bool walls = vpSet.HasEstimate ? vpSet.estimateWalls : vpWalls;
+            bool stale = vpSet.HasEstimate && (budgets.Headset.id != vpSet.estimateHeadsetId ||
+                                               Mathf.Abs(budgets.Headset.fieldOfView - vpSet.estimateFov) > 0.01f);
+            if (vpSet.HasEstimate && vpWalls != vpSet.estimateWalls)
+                GUILayout.Label(Strings.Get("ui.vp.walls.mismatch"), wrapMini);
+            if (stale) GUILayout.Label(Strings.Get("ui.vp.heavyStale"), wrapMini);
+            var key = p.id + "|" + d + "|" + vpByDrawCalls + "|" + walls + "|" + vpSet.estimatedAt + "|" + budgets.Headset.id + "|" + vpSet.estimateHeadsetId;
             if (vpHeavy == null || vpHeavyKey != key)
             {
-                vpHeavy = ViewpointEstimator.Heavy(p, d, budgets, vpWalls, vpByDrawCalls);
+                var shared = ViewpointEstimator.CacheMatches(vpSet) ? ViewpointEstimator.LastCache : null;
+                vpHeavy = ViewpointEstimator.Heavy(p, d, budgets, walls, vpByDrawCalls, shared);
                 vpHeavyKey = key;
             }
             EditorGUILayout.BeginHorizontal();
@@ -656,14 +927,17 @@ namespace UnityTools.SceneOptimization
             try
             {
                 done = ViewpointEstimator.Estimate(set, which, vpWalls,
-                    (name, share) => EditorUtility.DisplayCancelableProgressBar(Strings.Get("ui.vp.progress"), name, share), budgets);
+                    (name, share) => EditorUtility.DisplayCancelableProgressBar(Strings.Get("ui.vp.progress"), name, share), budgets, vpRunMode);
             }
             finally
             {
                 EditorUtility.ClearProgressBar();
             }
             if (!done) return;
+            set.walls = vpWalls;
             set.Save();
+            vpDiag = null;
+            vpCulprits = null;
             vpHeavy = null;
             if (set.Find(vpSelectedId) == null || !set.Find(vpSelectedId).Estimated)
             {
@@ -684,7 +958,7 @@ namespace UnityTools.SceneOptimization
             }
             var set = Viewpoints();
             Undo.RecordObject(set, "Add Viewpoint");
-            var p = set.AddManual(view.camera.transform.position, view.camera.transform.eulerAngles.y);
+            var p = set.AddManual(view.camera.transform.position, view.camera.transform.eulerAngles.y, view.camera.transform.eulerAngles.x);
             set.Save();
             SelectViewpoint(p, false);
         }
@@ -762,7 +1036,8 @@ namespace UnityTools.SceneOptimization
             var facing = view.camera != null ? Quaternion.LookRotation(view.camera.transform.forward) : Quaternion.identity;
             foreach (var p in set.points)
             {
-                var level = p.Estimated ? ViewpointEstimator.LevelOf(p.Worst, budgets) : null;
+                // Load map colour: the level over every direction and metric, not only draw calls (3.1.0).
+                var level = p.Estimated ? ViewpointEstimator.LevelOfPoint(p, budgets) : null;
                 Handles.color = !p.Estimated ? InfoColor : level.HasValue ? SeverityColor(level.Value) : OkColor;
                 float size = HandleUtility.GetHandleSize(p.position) * 0.16f;
                 if (Handles.Button(p.position, Quaternion.identity, size, size, Handles.SphereHandleCap)) SelectViewpoint(p, false);
@@ -777,6 +1052,8 @@ namespace UnityTools.SceneOptimization
             // While the zone is edited its handles are the only ones.
             var selected = set.Find(vpSelectedId);
             if (selected != null && !vpZoneEdit) DrawSelectedInScene(set, selected);
+            if (selected != null && vpHighlight && !vpZoneEdit && Event.current.type == EventType.Repaint)
+                DrawHighlightInScene(set, selected);
 
             if (vpDirty && GUIUtility.hotControl == 0)
             {
@@ -791,7 +1068,7 @@ namespace UnityTools.SceneOptimization
 
         void DrawSelectedInScene(ViewpointSet set, Viewpoint p)
         {
-            var rotation = Quaternion.Euler(0f, ShownYaw(p), 0f);
+            var rotation = Quaternion.Euler(ShownPitch(p), ShownYaw(p), 0f);
             float handle = HandleUtility.GetHandleSize(p.position);
             if (Event.current.type == EventType.Repaint)
             {
@@ -804,7 +1081,7 @@ namespace UnityTools.SceneOptimization
                     new Vector3(-halfWidth, -halfHeight, VpFrustumMeters), new Vector3(halfWidth, -halfHeight, VpFrustumMeters),
                     new Vector3(halfWidth, halfHeight, VpFrustumMeters), new Vector3(-halfWidth, halfHeight, VpFrustumMeters)
                 }.Select(c => p.position + rotation * c).ToArray();
-                var level = p.Estimated ? ViewpointEstimator.LevelOf(p.Worst, budgets) : null;
+                var level = p.Estimated ? ViewpointEstimator.LevelOfPoint(p, budgets) : null;
                 var w = p.Worst;
                 var text = w != null ? Strings.Format("ui.vp.label", p.Name, FormatNumber(w.drawCalls), DirectionLabel(w.yaw)) : p.Name;
                 // With "Measured" on, the colour and the label follow the measured direction shown.
@@ -837,6 +1114,36 @@ namespace UnityTools.SceneOptimization
                 // The tour of the old place says nothing about the new one.
                 set.tour.points.RemoveAll(m => m.id == p.id);
                 vpDirty = true;
+            }
+        }
+
+        // Counted bounds in green, excluded of the chosen reason in red; the scene itself is not touched.
+        void DrawHighlightInScene(ViewpointSet set, Viewpoint p)
+        {
+            int d = DirectionOf(p);
+            if (d < 0) return;
+            var diag = DiagnosticsOf(p, d);
+            if (diag == null) return;
+            Handles.color = OkColor;
+            foreach (var b in diag.countedBounds) DrawWireBounds(b);
+            Handles.color = CriticalColor;
+            foreach (var b in diag.BoundsOf(vpHighlightReason)) DrawWireBounds(b);
+        }
+
+        static void DrawWireBounds(Bounds b)
+        {
+            var c = new[]
+            {
+                new Vector3(b.min.x, b.min.y, b.min.z), new Vector3(b.max.x, b.min.y, b.min.z),
+                new Vector3(b.max.x, b.min.y, b.max.z), new Vector3(b.min.x, b.min.y, b.max.z),
+                new Vector3(b.min.x, b.max.y, b.min.z), new Vector3(b.max.x, b.max.y, b.min.z),
+                new Vector3(b.max.x, b.max.y, b.max.z), new Vector3(b.min.x, b.max.y, b.max.z)
+            };
+            for (int i = 0; i < 4; i++)
+            {
+                Handles.DrawLine(c[i], c[(i + 1) % 4]);
+                Handles.DrawLine(c[i + 4], c[(i + 1) % 4 + 4]);
+                Handles.DrawLine(c[i], c[i + 4]);
             }
         }
 

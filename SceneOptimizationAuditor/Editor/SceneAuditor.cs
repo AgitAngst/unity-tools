@@ -17,6 +17,11 @@ namespace UnityTools.SceneOptimization
         public int drawCalls;
         public string drawCallsPoint = "";
         public double seconds;
+        // Viewpoints outside the active player zone, left out of the frame maxima (3.1.0).
+        public int excludedZone;
+        // The stored estimate was reused because its provenance matched this run (3.1.0).
+        public bool reused;
+        public bool fallback;
     }
 
     public sealed class AuditResult
@@ -140,7 +145,7 @@ namespace UnityTools.SceneOptimization
                 }
                 if (Progress(showProgress, Strings.Get("ui.progress.frame"), (steps.Length + 1f) / (steps.Length + 2f))) return null;
                 var frameStart = watch.Elapsed.TotalSeconds;
-                FrameBudget(ctx);
+                if (!FrameBudget(ctx, showProgress)) return null;
                 if (watch.Elapsed.TotalSeconds - frameStart > 0.5) slow.Add("viewpoints " + (watch.Elapsed.TotalSeconds - frameStart).ToString("F1") + " s");
                 var result = ToResult(ctx);
                 UnityEngine.Debug.Log("[SceneAudit] Audit " + ToolVersion.Full + ": " + result.issues.Count + " issues in " +
@@ -186,11 +191,15 @@ namespace UnityTools.SceneOptimization
         // Triangles and draw calls per frame from the viewpoints of the checked scenes, against the budgets per frame
         // (owner, 28.10.2026: "so it shows everything in the scene, and the limit of 1000 is per frame?"). Without
         // viewpoints an Info row gives the whole scene, which is no frame. A preview scene (a folder check) has none.
-        static void FrameBudget(AuditContext ctx)
+        // False when the user cancels during the in-memory estimate. The viewpoint file is never written here:
+        // a stored estimate whose provenance matches this run is reused, otherwise viewpoints are estimated
+        // in memory with the set's walls mode (3.1.0).
+        static bool FrameBudget(AuditContext ctx, bool showProgress)
         {
-            if (ctx.scenes.Count == 0 || ctx.scenes.Any(EditorSceneManager.IsPreviewScene)) return;
+            if (ctx.scenes.Count == 0 || ctx.scenes.Any(EditorSceneManager.IsPreviewScene)) return true;
             var b = ctx.budgets;
             var paths = ctx.scenes.Select(s => s.path).ToArray();
+            bool cancelled = false;
             ViewpointSet set = null;
             try
             {
@@ -200,21 +209,40 @@ namespace UnityTools.SceneOptimization
                     if (set.points.Count > 0)
                     {
                         var watch = System.Diagnostics.Stopwatch.StartNew();
-                        ViewpointEstimator.Estimate(set, set.points, set.estimateWalls, null, b);
-                        var estimated = set.points.Where(p => p.Estimated).ToList();
-                        if (estimated.Count > 0)
+                        bool reused = Reusable(set, ctx, paths);
+                        if (!reused)
                         {
-                            var byCalls = estimated.OrderByDescending(p => p.Worst.drawCalls).ThenByDescending(p => p.Worst.tris).First();
-                            var byTris = estimated.OrderByDescending(p => p.directions.Max(d => d.tris)).First();
+                            bool ok = ViewpointEstimator.Estimate(set, set.points, set.walls,
+                                showProgress ? (Func<string, float, bool>)((name, share) =>
+                                {
+                                    if (Progress(true, Strings.Format("ui.progress.frameViewpoints", name), 0.9f + 0.09f * share)) { cancelled = true; return true; }
+                                    return false;
+                                }) : null, b);
+                            if (!ok && cancelled) return false;
+                            if (!ok && showProgress) return false;
+                        }
+                        var estimated = set.points.Where(p => p.Estimated).ToList();
+                        var eligible = estimated.Where(p => !set.OutsideZone(p)).ToList();
+                        if (eligible.Count > 0)
+                        {
+                            var byCalls = eligible.OrderByDescending(p => ViewpointEstimator.MaxDrawCalls(p)).First();
+                            var byTris = eligible.OrderByDescending(p => ViewpointEstimator.MaxTris(p)).First();
                             ctx.frame = new FrameEstimate
                             {
-                                points = estimated.Count,
-                                drawCalls = byCalls.Worst.drawCalls,
+                                points = eligible.Count,
+                                excludedZone = estimated.Count - eligible.Count,
+                                reused = reused,
+                                fallback = reused ? set.estimateFallback : ViewpointEstimator.LastCache != null && ViewpointEstimator.LastCache.fallback,
+                                drawCalls = ViewpointEstimator.MaxDrawCalls(byCalls),
                                 drawCallsPoint = byCalls.Name,
-                                tris = byTris.directions.Max(d => d.tris),
+                                tris = ViewpointEstimator.MaxTris(byTris),
                                 trisPoint = byTris.Name,
-                                seconds = watch.Elapsed.TotalSeconds
+                                seconds = reused ? 0 : watch.Elapsed.TotalSeconds
                             };
+                        }
+                        else if (estimated.Count > 0 && set.ActiveZone == null)
+                        {
+                            // No eligible viewpoint outside a zone cannot happen; keep the guard for safety.
                         }
                     }
                 }
@@ -227,10 +255,34 @@ namespace UnityTools.SceneOptimization
             if (f == null)
             {
                 ctx.Report("FRAME_NO_VIEWPOINTS", Category.DrawCalls, Severity.Info, null, ctx.sceneTris, ctx.drawCallEstimate);
-                return;
+                return true;
             }
             FrameReport(ctx, "MESH_SCENE_TRIS", Category.Meshes, f.tris, b.sceneTrisWarning, b.sceneTrisCritical, f.trisPoint);
             FrameReport(ctx, "DC_BUDGET", Category.DrawCalls, f.drawCalls, b.drawCallsWarning, b.drawCallsCritical, f.drawCallsPoint);
+            return true;
+        }
+
+        // A stored estimate may be reused only on a full provenance match: same scene set (and none dirty
+        // since), same walls mode, headset and field of view, quality level and estimate camera or fallback.
+        public static bool Reusable(ViewpointSet set, string[] paths, bool anyDirty, VRBudgets budgets)
+        {
+            if (set == null || !set.HasEstimate || set.points.Count == 0 || !set.points.All(p => p.Estimated)) return false;
+            if (anyDirty) return false;
+            if (set.estimateScenes.Length > 0 && set.estimateScenes != ViewpointSet.SceneKey(paths)) return false;
+            if (set.estimateWalls != set.walls) return false;
+            if (set.estimateHeadsetId.Length > 0 && set.estimateHeadsetId != budgets.Headset.id) return false;
+            if (set.estimateFov > 0f && Math.Abs(set.estimateFov - budgets.Headset.fieldOfView) > 0.01f) return false;
+            if (set.estimateQuality.Length > 0 && set.estimateQuality != QualitySnapshot.Capture().name) return false;
+            string usedName;
+            bool fallback;
+            ViewpointEstimator.ResolveCamera(set.estimateCameraName, out usedName, out fallback);
+            if (usedName != (set.estimateCamera ?? "") || fallback != set.estimateFallback) return false;
+            return true;
+        }
+
+        static bool Reusable(ViewpointSet set, AuditContext ctx, string[] paths)
+        {
+            return Reusable(set, paths, ctx.scenes.Any(s => s.isDirty), ctx.budgets);
         }
 
         static void FrameReport(AuditContext ctx, string checkId, Category category, long value, double warning, double critical, string point)

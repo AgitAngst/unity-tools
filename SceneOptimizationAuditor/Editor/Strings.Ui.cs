@@ -204,6 +204,7 @@ namespace UnityTools.SceneOptimization
             Add("ui.openSettings", "Settings", "Настройки");
             Add("ui.users", "used {0}×", "использований: {0}");
             Add("ui.progress.collect", "Collecting scene data…", "Сбор данных сцены…");
+            Add("ui.progress.frameViewpoints", "Viewpoints: {0}", "Точки обзора: {0}");
             Add("ui.progress.category", "Checking: {0}", "Проверка: {0}");
 
             Add("ui.budgets", "Budgets", "Бюджеты");

@@ -300,7 +300,9 @@ namespace UnityTools.SceneOptimization
             {
                 var keys = columns[i].Split('|');
                 var cell = headCells[i + 2];
-                GUI.Label(new Rect(cell.x, cell.y, cell.width - 4f, cell.height), new GUIContent(Strings.Get(keys[0]), Strings.Get(keys[1] + ".tip")), vpRightHead);
+                // Dropped frames are unverified until a real headset confirms the counter semantics (3.1.0).
+                var label = Strings.Get(keys[0]) + (keys[0].IndexOf("dropped", StringComparison.Ordinal) >= 0 && !TourMath.DroppedVerified ? " " + Strings.Get("ui.vp.dropped.unverified") : "");
+                GUI.Label(new Rect(cell.x, cell.y, cell.width - 4f, cell.height), new GUIContent(label, Strings.Get(keys[1] + ".tip")), vpRightHead);
             }
             int shown = Math.Min(measured.Count + pending.Count, vpShown);
             for (int i = 0; i < shown; i++)
@@ -465,7 +467,7 @@ namespace UnityTools.SceneOptimization
                 if (Event.current.type == EventType.Repaint)
                     EditorGUI.DrawRect(rect, i == shown ? SelectionColor : Tint(EditorGUIUtility.isProSkin ? Color.white : Color.black, i % 2 == 0 ? 0.04f : 0.07f));
                 x = rect.x + 4f;
-                var label = DirectionLabel(d.yaw) + (i == m.worst ? "  " + Strings.Get("ui.vp.worst") : "");
+                var label = DirectionLabel(d.yaw) + (Mathf.Abs(d.pitch) > 0.5f ? " · " + Mathf.RoundToInt(d.pitch) + "°" : "") + (i == m.worst ? "  " + Strings.Get("ui.vp.worst") : "");
                 GUI.Label(new Rect(x, rect.y + 2f, widths[0] - 4f, 16f), label, i == m.worst ? EditorStyles.boldLabel : EditorStyles.label);
                 x += widths[0];
                 var cells = new[]

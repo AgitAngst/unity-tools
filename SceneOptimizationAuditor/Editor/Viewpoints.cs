@@ -11,14 +11,45 @@ namespace UnityTools.SceneOptimization
 {
     public enum ViewpointKind { Manual = 0, NavMesh = 1, Teleport = 2, Camera = 3, Ray = 4 }
 
+    // Which directions an estimate measures for a viewpoint. Both is 0 on purpose: a viewpoint file from before
+    // directions existed has no dirMode field and JsonUtility reads it as 0, and the old behaviour was both.
+    public enum ViewDirectionMode { Both = 0, Own = 1, Around = 2 }
+
     // What one direction of a viewpoint sees.
     [Serializable]
     public sealed class ViewDirection
     {
         public float yaw;
+        public float pitch;
+        public bool own;
         public long tris;
         public int drawCalls;
         public float transparentPercent;
+        // Why renderers were not counted in this direction (3.1.0 diagnostics); -1 in old files is impossible,
+        // missing fields read as 0, so hasDiagnostics on the viewpoint says whether they were recorded at all.
+        public int exclFrustum;
+        public int exclLod;
+        public int exclLayer;
+        public int exclWalls;
+        public int exclInactive;
+        public bool wallsApprox;
+        public bool hasDiag;
+        public int countedItems;
+    }
+
+    // One direction to measure: azimuth, tilt and whether it is the viewpoint's own.
+    public struct DirectionSpec
+    {
+        public float yaw;
+        public float pitch;
+        public bool own;
+
+        public DirectionSpec(float yaw, float pitch, bool own)
+        {
+            this.yaw = yaw;
+            this.pitch = pitch;
+            this.own = own;
+        }
     }
 
     // A place where the player stands: eye position and, for manual viewpoints and cameras, their own direction.
@@ -33,8 +64,21 @@ namespace UnityTools.SceneOptimization
         public Vector3 position;
         public bool hasYaw;
         public float yaw;
+        // Tilt of the own direction, degrees; 0 in files from before 3.1.0.
+        public float pitch;
+        public ViewDirectionMode dirMode = ViewDirectionMode.Both;
         public List<ViewDirection> directions = new List<ViewDirection>();
         public int worst = -1;
+        // Previous estimate's worst values, kept on re-estimate for the before/after comparison (3.1.0).
+        public bool hasPrev;
+        public float prevYaw;
+        public float prevPitch;
+        public long prevTris;
+        public int prevDrawCalls;
+        public float prevTransparentPercent;
+
+        // Diagnostics counters were recorded for the directions (3.1.0): estimated with the current tool.
+        public bool HasDiagnostics { get { return Estimated && directions.Any(d => d.hasDiag); } }
 
         public bool Estimated { get { return worst >= 0 && worst < directions.Count; } }
 
@@ -141,6 +185,26 @@ namespace UnityTools.SceneOptimization
         public string estimateVersion = "";
         public float estimateSeconds;
         public bool estimateWalls;
+        // Provenance of the last full estimate (3.1.0): what produced the stored numbers, so other runs can
+        // tell whether they may reuse them. The scene set is stored sorted, '/'-separated, joined with '|'.
+        public string estimateHeadsetId = "";
+        public float estimateFov;
+        public float estimateAspect;
+        public string estimateCamera = "";
+        public bool estimateFallback;
+        public string estimateQuality = "";
+        public string estimateScenes = "";
+        // The "Account for walls" toggle as the user left it: the single walls mode for table, Heavy, audit,
+        // history and report (3.1.0). estimateWalls above is what the stored estimate was actually made with.
+        public bool walls;
+        // Explicit estimate camera by object name; "" — automatic (stereo camera, else fallback with a warning).
+        public string estimateCameraName = "";
+        // Last partial estimate (3.1.0): only its own time and covered viewpoint ids, the global provenance above
+        // is not refreshed by a selected-only run.
+        public string partialAt = "";
+        public List<string> partialIds = new List<string>();
+        public bool partialWalls;
+        public bool partialFallback;
         // Last tour in Play Mode (ViewpointTour).
         public TourMeasure tour = new TourMeasure();
         // The point and the radius of "Shadows" on the Lighting tab (2.6.0).
@@ -149,6 +213,15 @@ namespace UnityTools.SceneOptimization
         public List<ZoneRect> zone = new List<ZoneRect>();
 
         [NonSerialized] public string filePath = "";
+        // The file on disk could not be read: the next Save backs it up as .broken-<date> instead of overwriting it silently.
+        [NonSerialized] public bool loadBroken;
+
+        // The scene set as one stable string, for provenance comparisons.
+        public static string SceneKey(string[] scenePaths)
+        {
+            if (scenePaths == null) return "";
+            return string.Join("|", scenePaths.Select(p => string.IsNullOrEmpty(p) ? "untitled" : p.Replace('\\', '/')).OrderBy(p => p, StringComparer.Ordinal).ToArray());
+        }
 
         public static string Folder
         {
@@ -180,21 +253,57 @@ namespace UnityTools.SceneOptimization
             {
                 try
                 {
-                    JsonUtility.FromJsonOverwrite(File.ReadAllText(set.filePath), set);
+                    var text = File.ReadAllText(set.filePath);
+                    JsonUtility.FromJsonOverwrite(text, set);
+                    // A file from before the walls toggle lived in the set: its estimate mode is the toggle.
+                    if (!text.Contains("\"walls\"")) set.walls = set.estimateWalls;
                 }
                 catch (Exception e)
                 {
-                    Debug.LogWarning("[SceneAudit] Could not read viewpoints from " + set.filePath + ": " + e.Message);
+                    set.loadBroken = true;
+                    Debug.LogWarning("[SceneAudit] Could not read viewpoints from " + set.filePath + ": " + e.Message +
+                                     " The unreadable file will be kept as a .broken-<date> copy on the next save.");
                 }
             }
             set.scenes = scenePaths;
             return set;
         }
 
+        // Atomic: write a temporary file next to the target, then replace. A failed or interrupted write
+        // leaves the previous complete file in place and logs an English error. A file that could not be
+        // read on load is backed up first, so broken JSON is never silently overwritten.
         public void Save()
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(filePath));
-            File.WriteAllText(filePath, JsonUtility.ToJson(this, true));
+            if (string.IsNullOrEmpty(filePath)) return;
+            var tmp = filePath + ".tmp";
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(filePath));
+                File.WriteAllText(tmp, JsonUtility.ToJson(this, true));
+                if (loadBroken && File.Exists(filePath))
+                {
+                    var backup = BrokenBackupPath(filePath);
+                    File.Copy(filePath, backup, false);
+                    Debug.LogWarning("[SceneAudit] The unreadable viewpoint file was kept as " + backup + " before saving.");
+                    loadBroken = false;
+                }
+                if (File.Exists(filePath)) File.Replace(tmp, filePath, null);
+                else File.Move(tmp, filePath);
+            }
+            catch (Exception e)
+            {
+                Debug.LogError("[SceneAudit] Could not save viewpoints to " + filePath + ": " + e.Message + " The previous file was kept.");
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch (Exception) { }
+            }
+        }
+
+        static string BrokenBackupPath(string path)
+        {
+            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+            var backup = path + ".broken-" + stamp;
+            int n = 1;
+            while (File.Exists(backup)) backup = path + ".broken-" + stamp + "-" + (++n);
+            return backup;
         }
 
         public bool HasEstimate { get { return estimatedAt.Length > 0 && points.Any(p => p.Estimated); } }
@@ -217,6 +326,12 @@ namespace UnityTools.SceneOptimization
 
         public Viewpoint AddManual(Vector3 position, float yaw)
         {
+            return AddManual(position, yaw, 0f);
+        }
+
+        // A manual viewpoint keeps the full direction of the camera it was taken from (yaw and pitch, 3.1.0).
+        public Viewpoint AddManual(Vector3 position, float yaw, float pitch)
+        {
             var point = new Viewpoint
             {
                 id = Guid.NewGuid().ToString("N"),
@@ -224,7 +339,8 @@ namespace UnityTools.SceneOptimization
                 number = NextNumber(ViewpointKind.Manual),
                 position = position,
                 hasYaw = true,
-                yaw = yaw
+                yaw = yaw,
+                pitch = pitch
             };
             points.Add(point);
             return point;
@@ -306,13 +422,23 @@ namespace UnityTools.SceneOptimization
         public const string TeleportPointType = "Valve.VR.InteractionSystem.TeleportPoint";
         public const string TeleportAreaType = "Valve.VR.InteractionSystem.TeleportArea";
 
-        // What the loaded scenes offer as sources, for the placement panel.
+        // What the loaded scenes offer as sources, for the placement panel. Taken once when the panel opens
+        // and reused by every preview count (3.1.0): the NavMesh triangulation, teleport spots and areas,
+        // scene cameras and the overall renderer bounds, so a slider move needs no raycasts.
         public sealed class Survey
         {
             public bool navMesh;
             public int teleportPoints;
             public int teleportAreas;
             public int cameras;
+            public Vector3[] triVertices;
+            public int[] triIndices;
+            public Bounds rendererBounds;
+            public bool hasRendererBounds;
+            public readonly List<Vector3> teleportSpots = new List<Vector3>();
+            public readonly List<string> teleportNames = new List<string>();
+            public readonly List<Component> teleportAreaComponents = new List<Component>();
+            public readonly List<Camera> sceneCameras = new List<Camera>();
 
             public bool HasTeleports { get { return teleportPoints + teleportAreas > 0; } }
         }
@@ -320,13 +446,31 @@ namespace UnityTools.SceneOptimization
         public static Survey Look()
         {
             var tri = NavMesh.CalculateTriangulation();
-            return new Survey
+            var survey = new Survey
             {
                 navMesh = tri.vertices != null && tri.vertices.Length > 0,
-                teleportPoints = Components(TeleportPointType).Count,
-                teleportAreas = Components(TeleportAreaType).Count,
-                cameras = SceneCameras().Count
+                triVertices = tri.vertices,
+                triIndices = tri.indices
             };
+            foreach (var c in Components(TeleportPointType))
+            {
+                survey.teleportSpots.Add(c.transform.position);
+                survey.teleportNames.Add(c.name);
+            }
+            survey.teleportPoints = survey.teleportSpots.Count;
+            survey.teleportAreaComponents.AddRange(Components(TeleportAreaType));
+            survey.teleportAreas = survey.teleportAreaComponents.Count;
+            survey.sceneCameras.AddRange(SceneCameras());
+            survey.cameras = survey.sceneCameras.Count;
+            var renderers = AllActive<MeshRenderer>();
+            if (renderers.Count > 0)
+            {
+                var b = renderers[0].bounds;
+                foreach (var r in renderers) b.Encapsulate(r.bounds);
+                survey.rendererBounds = b;
+                survey.hasRendererBounds = true;
+            }
+            return survey;
         }
 
         public static List<Viewpoint> Place(PlacementSettings settings, out float step)
@@ -336,22 +480,31 @@ namespace UnityTools.SceneOptimization
 
         // Places automatic viewpoints; the grid step grows until there are at most MaxViewpoints of them. With a zone (3.0.0)
         // every source keeps only the viewpoints inside it and the rays cover the zone instead of the whole level.
-        public static List<Viewpoint> Place(PlacementSettings settings, List<ZoneRect> zone, out float step)
+        // With a survey taken at panel open and preview on, the count comes from the cached triangulation and
+        // bounds: no downward raycasts run for a slider move (3.1.0).
+        public static List<Viewpoint> Place(PlacementSettings settings, List<ZoneRect> zone, out float step, Survey survey = null, bool preview = false)
         {
             step = Mathf.Clamp(settings.step, VRBudgets.GridStepMin, VRBudgets.GridStepMax);
             Physics.SyncTransforms();
-            var survey = Look();
+            if (survey == null) survey = Look();
             if (zone != null && zone.Count == 0) zone = null;
             var fixedPoints = new List<Viewpoint>();
             if (settings.teleports)
-                foreach (var c in Components(TeleportPointType))
-                    fixedPoints.Add(Auto(ViewpointKind.Teleport, c.transform.position + Vector3.up * settings.eyeHeight, c.name));
+            {
+                if (survey.teleportSpots.Count > 0 || survey.teleportPoints > 0)
+                    for (int i = 0; i < survey.teleportSpots.Count; i++)
+                        fixedPoints.Add(Auto(ViewpointKind.Teleport, survey.teleportSpots[i] + Vector3.up * settings.eyeHeight, survey.teleportNames[i]));
+                else
+                    foreach (var c in Components(TeleportPointType))
+                        fixedPoints.Add(Auto(ViewpointKind.Teleport, c.transform.position + Vector3.up * settings.eyeHeight, c.name));
+            }
             if (settings.cameras)
-                foreach (var camera in SceneCameras())
+                foreach (var camera in survey.sceneCameras.Count > 0 ? survey.sceneCameras : SceneCameras())
                 {
                     var p = Auto(ViewpointKind.Camera, camera.transform.position, camera.name);
                     p.hasYaw = true;
                     p.yaw = camera.transform.eulerAngles.y;
+                    p.pitch = camera.transform.eulerAngles.x;
                     fixedPoints.Add(p);
                 }
             if (zone != null) fixedPoints.RemoveAll(p => !InZone(p.position, zone));
@@ -361,13 +514,23 @@ namespace UnityTools.SceneOptimization
             while (true)
             {
                 grid = new List<Viewpoint>();
-                if (settings.navMesh && survey.navMesh) grid.AddRange(NavMeshGrid(step, settings.eyeHeight));
+                if (settings.navMesh && survey.navMesh) grid.AddRange(NavMeshGrid(step, settings.eyeHeight, survey.triVertices, survey.triIndices));
                 if (settings.teleports)
-                    foreach (var c in Components(TeleportAreaType))
-                        grid.AddRange(AreaGrid(c, step, settings.eyeHeight));
+                    foreach (var c in survey.teleportAreaComponents.Count > 0 ? survey.teleportAreaComponents : Components(TeleportAreaType))
+                        grid.AddRange(preview ? AreaPreview(c, step, settings.eyeHeight) : AreaGrid(c, step, settings.eyeHeight));
                 if (rays && zone != null)
-                    foreach (var r in zone) grid.AddRange(ZoneRayGrid(r, step, settings.eyeHeight));
-                else if (rays) grid.AddRange(RayGrid(step, settings.eyeHeight));
+                {
+                    if (preview) foreach (var r in zone) grid.AddRange(BoundsPreview(r.Bounds, step, settings.eyeHeight));
+                    else foreach (var r in zone) grid.AddRange(ZoneRayGrid(r, step, settings.eyeHeight));
+                }
+                else if (rays)
+                {
+                    if (preview)
+                    {
+                        if (survey.hasRendererBounds) grid.AddRange(BoundsPreview(survey.rendererBounds, step, settings.eyeHeight));
+                    }
+                    else grid.AddRange(RayGrid(step, settings.eyeHeight));
+                }
                 if (zone != null) grid.RemoveAll(p => !InZone(p.position, zone));
                 if (grid.Count + fixedPoints.Count <= VRBudgets.MaxViewpoints || step >= VRBudgets.GridStepMax * 10f) break;
                 step *= VRBudgets.GridStepGrowth;
@@ -393,8 +556,12 @@ namespace UnityTools.SceneOptimization
         static IEnumerable<Viewpoint> NavMeshGrid(float step, float eye)
         {
             var tri = NavMesh.CalculateTriangulation();
-            var v = tri.vertices;
-            var idx = tri.indices;
+            return NavMeshGrid(step, eye, tri.vertices, tri.indices);
+        }
+
+        static IEnumerable<Viewpoint> NavMeshGrid(float step, float eye, Vector3[] v, int[] idx)
+        {
+            if (v == null || idx == null) yield break;
             var seen = new HashSet<long>();
             for (int t = 0; t + 2 < idx.Length; t += 3)
             {
@@ -463,6 +630,22 @@ namespace UnityTools.SceneOptimization
                 }
         }
 
+        // Preview grids without raycasts (3.1.0): grid nodes over the cached bounds, positions approximate —
+        // only the count matters until the user applies.
+        static IEnumerable<Viewpoint> AreaPreview(Component area, float step, float eye)
+        {
+            var collider = area.GetComponent<Collider>();
+            if (collider == null) yield break;
+            foreach (var p in BoundsPreview(collider.bounds, step, eye, area.name)) yield return p;
+        }
+
+        static IEnumerable<Viewpoint> BoundsPreview(Bounds b, float step, float eye, string name = "")
+        {
+            for (int gx = Mathf.CeilToInt(b.min.x / step); gx <= Mathf.FloorToInt(b.max.x / step); gx++)
+                for (int gz = Mathf.CeilToInt(b.min.z / step); gz <= Mathf.FloorToInt(b.max.z / step); gz++)
+                    yield return Auto(ViewpointKind.Ray, new Vector3(gx * step, b.min.y + eye, gz * step), name);
+        }
+
         public static bool InZone(Vector3 point, List<ZoneRect> zone)
         {
             foreach (var r in zone) if (r.Contains(point)) return true;
@@ -524,6 +707,20 @@ namespace UnityTools.SceneOptimization
         {
             var stereo = AllActive<Camera>().Where(c => c.stereoTargetEye != StereoTargetEyeMask.None && c.targetTexture == null).ToList();
             return stereo.FirstOrDefault(c => c.CompareTag("MainCamera")) ?? stereo.FirstOrDefault();
+        }
+
+        // Every component of the type in the loaded scenes, active or not (the diagnostics count the inactive).
+        public static List<T> AllEverywhere<T>() where T : Component
+        {
+            var list = new List<T>();
+            for (int i = 0; i < SceneManager.sceneCount; i++)
+            {
+                var scene = SceneManager.GetSceneAt(i);
+                if (!scene.isLoaded) continue;
+                foreach (var root in scene.GetRootGameObjects())
+                    list.AddRange(root.GetComponentsInChildren<T>(true));
+            }
+            return list;
         }
 
         public static List<T> AllActive<T>() where T : Component

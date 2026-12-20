@@ -62,6 +62,7 @@ $steps = @(
     # Starts a short tour in Play Mode; the next command waits for Play Mode to end and checks what it measured.
     @("viewpoints-tour-start", "AuditTestsEditor.AuditTestViewpoints.RunTourStart", @()),
     @("viewpoints-tour-check", "AuditTestsEditor.AuditTestViewpoints.RunTourCheck", @()),
+    @("viewpoints-31", "AuditTestsEditor.AuditTestViewpoints.Run31", @()),
     @("light", "AuditTestsEditor.AuditTestViewpoints.RunLight", @()),
     @("heavy", "AuditTestsEditor.AuditTestViewpoints.RunHeavy", @()),
     @("particles", "AuditTestsEditor.AuditTestViewpoints.RunParticles", @()),

@@ -98,10 +98,43 @@ namespace UnityTools.SceneOptimization
             public float y;
             public float z;
             public float worstYaw;
+            public float worstPitch;
             public long tris;
             public int drawCalls;
             public float transparentPercent;
+            // Separate maxima over all directions (3.1.0).
+            public long maxTris;
+            public int maxDrawCalls;
+            public float maxTransparentPercent;
             public bool overBudget;
+            public bool outsideZone;
+            // Diagnostics of the worst direction; the object stays empty and hasDiagnostics false without them.
+            public bool hasDiagnostics;
+            public DiagnosticsDto diagnostics = new DiagnosticsDto();
+            public bool hasPrevious;
+            public PreviousDto previous = new PreviousDto();
+        }
+
+        [Serializable]
+        public sealed class DiagnosticsDto
+        {
+            public int counted;
+            public int excludedFrustum;
+            public int excludedLod;
+            public int excludedLayer;
+            public int excludedWalls;
+            public int excludedInactive;
+            public bool wallsApprox;
+        }
+
+        [Serializable]
+        public sealed class PreviousDto
+        {
+            public float yaw;
+            public float pitch;
+            public long tris;
+            public int drawCalls;
+            public float transparentPercent;
         }
 
         [Serializable]
@@ -110,6 +143,13 @@ namespace UnityTools.SceneOptimization
             public string estimatedAt = "";
             public string toolVersion = "";
             public bool wallsCounted;
+            // Estimate provenance (3.1.0): which model produced these numbers.
+            public string headset = "";
+            public float fieldOfView;
+            public string camera = "";
+            public string fallbackWarning = "";
+            public string qualityLevel = "";
+            public string scenes = "";
             public int trisLimit;
             public int drawCallLimit;
             public int transparentLimitPercent;
@@ -142,6 +182,8 @@ namespace UnityTools.SceneOptimization
             public string toolVersion = "";
             public bool interrupted;
             public bool headset;
+            // Dropped frames are unverified until a real headset confirms the counter semantics (3.1.0).
+            public bool droppedUnverified;
             public int frames;
             public int warmup;
             public int directions;
@@ -362,6 +404,14 @@ namespace UnityTools.SceneOptimization
                 estimatedAt = set.estimatedAt,
                 toolVersion = set.estimateVersion,
                 wallsCounted = set.estimateWalls,
+                headset = set.estimateHeadsetId,
+                fieldOfView = set.estimateFov,
+                camera = set.estimateCamera,
+                fallbackWarning = set.estimateFallback
+                    ? "No VR camera: the estimate assumes all layers and a " + VRBudgets.ViewFar.ToString("0", CultureInfo.InvariantCulture) + " m far plane."
+                    : "",
+                qualityLevel = set.estimateQuality,
+                scenes = set.estimateScenes,
                 trisLimit = b.sceneTrisWarning,
                 drawCallLimit = b.drawCallsWarning,
                 transparentLimitPercent = b.transparentWarningPercent,
@@ -373,10 +423,35 @@ namespace UnityTools.SceneOptimization
                     y = p.position.y,
                     z = p.position.z,
                     worstYaw = p.Worst.yaw,
+                    worstPitch = p.Worst.pitch,
                     tris = p.Worst.tris,
                     drawCalls = p.Worst.drawCalls,
                     transparentPercent = p.Worst.transparentPercent,
-                    overBudget = ViewpointEstimator.LevelOf(p.Worst, b) != null
+                    maxTris = ViewpointEstimator.MaxTris(p),
+                    maxDrawCalls = ViewpointEstimator.MaxDrawCalls(p),
+                    maxTransparentPercent = ViewpointEstimator.MaxTransparent(p),
+                    overBudget = ViewpointEstimator.LevelOfPoint(p, b) != null,
+                    outsideZone = set.OutsideZone(p),
+                    hasDiagnostics = p.HasDiagnostics,
+                    diagnostics = p.HasDiagnostics ? new DiagnosticsDto
+                    {
+                        counted = p.Worst.countedItems,
+                        excludedFrustum = p.Worst.exclFrustum,
+                        excludedLod = p.Worst.exclLod,
+                        excludedLayer = p.Worst.exclLayer,
+                        excludedWalls = p.Worst.exclWalls,
+                        excludedInactive = p.Worst.exclInactive,
+                        wallsApprox = p.Worst.wallsApprox
+                    } : new DiagnosticsDto(),
+                    hasPrevious = p.hasPrev,
+                    previous = p.hasPrev ? new PreviousDto
+                    {
+                        yaw = p.prevYaw,
+                        pitch = p.prevPitch,
+                        tris = p.prevTris,
+                        drawCalls = p.prevDrawCalls,
+                        transparentPercent = p.prevTransparentPercent
+                    } : new PreviousDto()
                 }).ToArray()
             };
         }
@@ -419,6 +494,7 @@ namespace UnityTools.SceneOptimization
                 toolVersion = tour.toolVersion,
                 interrupted = tour.interrupted,
                 headset = tour.headset,
+                droppedUnverified = !TourMath.DroppedVerified,
                 frames = tour.frames,
                 warmup = tour.warmup,
                 directions = tour.directions,
@@ -512,18 +588,28 @@ namespace UnityTools.SceneOptimization
                     var note = Argument(args, "-auditNote");
                     var budgets = VRBudgets.Load();
                     AuditResult result;
-                    if (!string.IsNullOrEmpty(folder)) result = AuditScope.RunFolder(folder, budgets, false);
+                    if (!string.IsNullOrEmpty(folder))
+                    {
+                        if (viewpoints)
+                            Debug.LogWarning("[SceneAudit] -auditViewpoints does not apply to a folder check: viewpoints are not placed or estimated for a folder.");
+                        result = AuditScope.RunFolder(folder, budgets, false);
+                    }
                     else
                     {
-                        // Every scene on its own, while it is open: viewpoints and history points per scene.
+                        // Every scene on its own, while it is open: history points per scene. Viewpoints are
+                        // placed and estimated BEFORE the audit of that scene, so the same report's frame
+                        // budget already names a placed viewpoint (3.1.0).
                         Action<AuditResult> afterEach = part =>
                         {
-                            if (viewpoints) EstimateViewpoints(part.scenePaths);
                             if (!history) return;
                             AuditHistory.Record(part, note);
                             Debug.Log("[SceneAudit] History point saved: " + AuditHistory.FileFor(part.scenePaths));
                         };
-                        result = AuditScope.RunScenes(scenes, budgets, false, build ? ScopeKind.BuildScenes : ScopeKind.Scenes, afterEach);
+                        Action<string> beforeEach = path =>
+                        {
+                            if (viewpoints) EnsureViewpoints(new[] { path }, budgets);
+                        };
+                        result = AuditScope.RunScenes(scenes, budgets, false, build ? ScopeKind.BuildScenes : ScopeKind.Scenes, afterEach, beforeEach);
                         // One scene stays a plain report of the open scene, as before.
                         if (result != null && result.parts != null && result.parts.Count == 1 && !build) result = result.parts[0];
                     }
@@ -544,7 +630,13 @@ namespace UnityTools.SceneOptimization
 
         // -auditViewpoints: estimates the saved viewpoints of the scenes; without viewpoints they are placed from the NavMesh
         // and teleports first (rays down when there are neither), inside the player zone when the file has one (3.0.0).
+        // Saved placement settings are reused as they are — step, eye height and sources are never reset (3.1.0).
         static void EstimateViewpoints(string[] scenePaths)
+        {
+            EnsureViewpoints(scenePaths, null);
+        }
+
+        static void EnsureViewpoints(string[] scenePaths, VRBudgets budgets)
         {
             var set = ViewpointSet.Load(scenePaths);
             try
@@ -552,16 +644,20 @@ namespace UnityTools.SceneOptimization
                 if (set.points.Count == 0)
                 {
                     float step;
-                    var settings = new PlacementSettings { navMesh = true, teleports = true, rays = true, onlyZone = set.placement.onlyZone };
-                    set.placement = settings;
+                    // Saved settings as they are; the rays source only joins when the scene has neither a
+                    // NavMesh nor teleports (the panel's own rule), without rewriting the saved choices.
+                    var settings = JsonUtility.FromJson<PlacementSettings>(JsonUtility.ToJson(set.placement));
+                    var survey = ViewpointPlacer.Look();
+                    if (!survey.navMesh && !survey.HasTeleports) settings.rays = true;
                     set.ReplaceAuto(ViewpointPlacer.Place(settings, set.ActiveZone, out step), step);
                 }
                 if (set.points.Count == 0)
                 {
                     Debug.LogWarning("[SceneAudit] No viewpoints: the scene has no NavMesh, teleports or surfaces to stand on.");
+                    set.Save();
                     return;
                 }
-                ViewpointEstimator.Estimate(set, set.points, set.estimateWalls, null);
+                ViewpointEstimator.Estimate(set, set.points, set.walls, null, budgets);
                 set.Save();
             }
             finally

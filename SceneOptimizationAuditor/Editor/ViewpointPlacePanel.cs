@@ -39,8 +39,9 @@ namespace UnityTools.SceneOptimization
 
         void Count()
         {
+            // Preview from the survey taken on open (3.1.0): cached triangulation and bounds, no raycasts.
             float step;
-            preview = ViewpointPlacer.Place(settings, settings.onlyZone ? zone : null, out step).Count;
+            preview = ViewpointPlacer.Place(settings, settings.onlyZone ? zone : null, out step, survey, true).Count;
         }
 
         public override void OnGUI(Rect rect)

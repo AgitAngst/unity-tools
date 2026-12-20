@@ -138,6 +138,50 @@ namespace UnityTools.SceneOptimization
                 "Ручные точки останутся: заменятся только авто-точки. Не больше 500 точек — иначе шаг вырастет сам. Ctrl+Z возвращает прежние точки.");
             Add("ui.vp.panel.place", "Place (≈ {0})", "Расставить (≈ {0})");
 
+            // Directions mode, estimate camera and provenance (3.1.0).
+            Add("ui.vp.mode", "Directions", "Направления");
+            Add("ui.vp.mode.tip", "What the estimate measures for this viewpoint: its own direction, the 360° directions, or both. Automatic viewpoints always use 360°.", "Что оценка меряет для этой точки: её собственное направление, направления 360° или оба. У авто-точек всегда 360°.");
+            Add("ui.vp.mode.own", "Own only", "Только своё");
+            Add("ui.vp.mode.around", "360°", "360°");
+            Add("ui.vp.mode.both", "Own + 360°", "Своё + 360°");
+            Add("ui.vp.camera", "Estimate camera", "Камера оценки");
+            Add("ui.vp.camera.tip", "The camera whose layers, cull distances and far plane the estimate sees through. Auto picks the VR camera of the scene.", "Камера, через чьи слои, дистанции отсечения и дальнюю плоскость смотрит оценка. Авто выбирает VR-камеру сцены.");
+            Add("ui.vp.camera.auto", "Auto", "Авто");
+            Add("ui.vp.camera.fallback", "No VR camera: the estimate assumes all layers and a 1000 m far plane.", "Нет VR-камеры: оценка считает все слои и дальнюю плоскость 1000 м.");
+            Add("ui.vp.camera.used", "Camera: {0}", "Камера: {0}");
+            Add("ui.vp.walls.mismatch", "The estimate was made in the other walls mode — press \"Estimate\" for current numbers.", "Оценка сделана в другом режиме стен — нажмите «Оценить» для текущих чисел.");
+            Add("ui.vp.partial", "Estimated selected viewpoints only: {0} of {1}.", "Оценены только выбранные точки: {0} из {1}.");
+            Add("ui.vp.zoneExcluded", "Outside the player zone, excluded from the frame maxima: {0}", "Вне зоны игрока, исключены из максимумов кадра: {0}");
+            Add("ui.vp.heavyStale", "Stale: budgets or headset changed since the estimate.", "Устарело: бюджеты или шлем изменились после оценки.");
+            Add("ui.vp.leader.tris", "Most triangles: {0}", "Больше всего треугольников: {0}");
+            Add("ui.vp.leader.dc", "Most draw calls: {0}", "Больше всего draw calls: {0}");
+            Add("ui.vp.leader.transparent", "Most transparent: {0}", "Больше всего прозрачного: {0}");
+            Add("ui.vp.prev.none", "No previous estimate to compare with.", "Предыдущей оценки для сравнения нет.");
+            Add("ui.vp.prev", "Before: {0} draw calls · {1} tris · {2}", "Было: {0} draw calls · {1} треуг. · {2}");
+            Add("ui.vp.prev.now", "Now: {0} draw calls · {1} tris", "Стало: {0} draw calls · {1} треуг.");
+            Add("ui.vp.diag.title", "Counted and excluded", "Учтено и исключено");
+            Add("ui.vp.diag.counted", "Counted: {0} renderers", "Учтено: {0} рендереров");
+            Add("ui.vp.diag.frustum", "Outside the frustum: {0}", "Вне кадра: {0}");
+            Add("ui.vp.diag.lod", "LOD level not shown: {0}", "Уровень LOD не показан: {0}");
+            Add("ui.vp.diag.layer", "Layer or cull distance of the estimate camera: {0}", "Слой или дистанция камеры оценки: {0}");
+            Add("ui.vp.diag.walls", "Hidden by walls: {0}", "Скрыто стенами: {0}");
+            Add("ui.vp.diag.inactive", "Inactive: {0}", "Неактивно: {0}");
+            Add("ui.vp.diag.none", "Nothing is excluded in this direction.", "В этом направлении ничего не исключено.");
+            Add("ui.vp.diag.wallsApprox", "Walls are approximate here (too many hits).", "Стены здесь приблизительно (слишком много попаданий).");
+            Add("ui.vp.highlight", "Highlight in Scene view", "Подсветка в Scene view");
+            Add("ui.vp.highlight.tip", "Outlines counted renderer bounds in green and excluded ones (chosen reason) in red. The scene is not changed.", "Обводит границы учтённых рендереров зелёным, исключённых (выбранная причина) — красным. Сцена не меняется.");
+            Add("ui.vp.culprits", "Worst sources across all viewpoints", "Худшие источники по всем точкам");
+            Add("ui.vp.culprits.row", "{0} · in {1} viewpoints · {2} copies · {3} tris · {4} draw calls", "{0} · в {1} точках · {2} копий · {3} треуг. · {4} draw calls");
+            Add("ui.vp.reco.title", "What fixing gives (≈)", "Что даст исправление (≈)");
+            Add("ui.vp.reco.tris", "≈ −{0} tris", "≈ −{0} треуг.");
+            Add("ui.vp.reco.dc", "≈ −{0} draw calls", "≈ −{0} draw calls");
+            Add("ui.vp.reco.both", "≈ −{0} tris, −{1} draw calls", "≈ −{0} треуг., −{1} draw calls");
+            Add("ui.vp.reco.nolod", "add a LOD group", "добавить LODGroup");
+            Add("ui.vp.reco.far", "make LOD kick in earlier", "раньше переключать LOD");
+            Add("ui.vp.reco.shadow", "stop casting shadows", "выключить тени");
+            Add("ui.vp.reco.transparent", "make opaque or smaller", "сделать непрозрачным или меньше");
+            Add("ui.vp.dropped.unverified", "(unverified)", "(непроверено)");
+
             // Tour in Play Mode.
             Add("ui.vp.measure", "Measure in Play Mode", "Замерить в Play Mode");
             Add("ui.vp.measure.tip", "Enters Play Mode, puts the viewer at each viewpoint and measures the real frame time. Play Mode changes are gone when it ends.",

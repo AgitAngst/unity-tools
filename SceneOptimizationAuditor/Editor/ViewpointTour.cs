@@ -14,6 +14,7 @@ namespace UnityTools.SceneOptimization
     public sealed class DirectionMeasure
     {
         public float yaw;
+        public float pitch;
         public int frames;
         public float frameMs;
         public float peakFrameMs;
@@ -67,6 +68,10 @@ namespace UnityTools.SceneOptimization
         public string name = "";
         public Vector3 position;
         public List<float> yaws = new List<float>();
+        // Tilt per step, parallel to yaws (3.1.0): the viewpoint's own direction carries its pitch, the 360° steps 0.
+        public List<float> pitches = new List<float>();
+        // Whether the step is the viewpoint's own direction, parallel to yaws.
+        public List<bool> owns = new List<bool>();
     }
 
     [Serializable]
@@ -127,6 +132,10 @@ namespace UnityTools.SceneOptimization
         public TourStop CurrentStop { get { return stop < plan.stops.Count ? plan.stops[stop] : null; } }
 
         public float CurrentYaw { get { var s = CurrentStop; return s != null && yaw < s.yaws.Count ? s.yaws[yaw] : 0f; } }
+
+        public float CurrentPitch { get { var s = CurrentStop; return s != null && yaw < s.pitches.Count ? s.pitches[yaw] : 0f; } }
+
+        public bool CurrentOwn { get { var s = CurrentStop; return s != null && yaw < s.owns.Count && s.owns[yaw]; } }
 
         public bool InWarmup { get { return phase == Phase.Warmup; } }
 
@@ -198,6 +207,7 @@ namespace UnityTools.SceneOptimization
             point.directions.Add(new DirectionMeasure
             {
                 yaw = CurrentYaw,
+                pitch = CurrentPitch,
                 frames = sampler.frames,
                 frameMs = sampler.AvgFrameMs,
                 peakFrameMs = sampler.PeakFrameMs,
@@ -279,6 +289,27 @@ namespace UnityTools.SceneOptimization
             return Cost(d, headset) > b.frameTimeWarningMs ? Severity.Warning : (Severity?)null;
         }
 
+        // Dropped frames from the XR runtime are counted as they come until a real headset verifies whether
+        // the counter is cumulative since start or per frame (3.1.0, owner check pending); the tour and the
+        // report label the column unverified meanwhile.
+        public const bool DroppedVerified = false;
+
+        // Dropped frames of one direction from a series of runtime readings: the difference of first and last
+        // for a cumulative counter, the sum for per-frame values.
+        public static int DroppedFromReadings(IList<int> readings, bool cumulative)
+        {
+            if (readings == null || readings.Count == 0) return -1;
+            if (!cumulative)
+            {
+                int sum = 0;
+                foreach (var r in readings) if (r > 0) sum += r;
+                return sum;
+            }
+            int dropped = 0;
+            for (int i = 1; i < readings.Count; i++) dropped += Mathf.Max(0, readings[i] - readings[i - 1]);
+            return dropped;
+        }
+
         // Moves and turns the root around the head so that the head stands at the target and looks along the yaw.
         // A root that is its own head (a plain camera) also gets zero pitch and roll.
         public static void Place(Transform root, Transform head, Vector3 target, float yaw)
@@ -290,6 +321,21 @@ namespace UnityTools.SceneOptimization
             }
             root.RotateAround(head.position, Vector3.up, Mathf.DeltaAngle(head.eulerAngles.y, yaw));
             root.position += target - head.position;
+        }
+
+        // The viewpoint's own direction also carries its pitch (3.1.0): a plain camera gets yaw and pitch,
+        // a rig root turns by yaw around the head and the head's pitch is set for that step. The 360° steps
+        // go through the overload above, which leaves the rig head's own pitch alone.
+        public static void Place(Transform root, Transform head, Vector3 target, float yaw, float pitch)
+        {
+            if (root == head)
+            {
+                root.SetPositionAndRotation(target, Quaternion.Euler(pitch, yaw, 0f));
+                return;
+            }
+            root.RotateAround(head.position, Vector3.up, Mathf.DeltaAngle(head.eulerAngles.y, yaw));
+            root.position += target - head.position;
+            head.rotation = Quaternion.Euler(pitch, yaw, 0f);
         }
 
         public sealed class Frozen
@@ -339,14 +385,26 @@ namespace UnityTools.SceneOptimization
             };
             foreach (var p in points)
             {
-                var yaws = directions == 4 ? new List<float> { 0f, 90f, 180f, 270f } : ViewpointEstimator.Yaws(p);
+                // The viewpoint's chosen directions (3.1.0): own, 360° or both; a 4-direction tour thins the 360° set.
+                var specs = ViewpointEstimator.DirectionsOf(p);
+                if (directions == 4)
+                    specs = specs.Where(s => !s.own ? Mathf.Abs(Mathf.Repeat(s.yaw, 360f) % 90f) < 0.5f : true).ToList();
                 if (p.Estimated)
-                    yaws = yaws.OrderByDescending(y =>
+                    specs = specs.OrderByDescending(s =>
                     {
-                        var d = p.directions.FirstOrDefault(x => Mathf.Abs(Mathf.DeltaAngle(x.yaw, y)) < 0.5f);
+                        var d = p.directions.FirstOrDefault(x => Mathf.Abs(Mathf.DeltaAngle(x.yaw, s.yaw)) < 0.5f &&
+                                                                 Mathf.Abs(x.pitch - s.pitch) < 0.5f);
                         return d != null ? d.drawCalls : 0;
                     }).ToList();
-                plan.stops.Add(new TourStop { id = p.id, name = p.Name, position = p.position, yaws = yaws });
+                plan.stops.Add(new TourStop
+                {
+                    id = p.id,
+                    name = p.Name,
+                    position = p.position,
+                    yaws = specs.Select(s => s.yaw).ToList(),
+                    pitches = specs.Select(s => s.pitch).ToList(),
+                    owns = specs.Select(s => s.own).ToList()
+                });
             }
             return plan;
         }
@@ -505,7 +563,11 @@ namespace UnityTools.SceneOptimization
                 frozen = TourMath.Freeze(root);
             }
             if (wasWarmup && !run.InWarmup) run.NoteDisplacement(Vector3.Distance(head.position, run.CurrentStop.position));
-            if (step == TourStepKind.Move) TourMath.Place(root, head, run.CurrentStop.position, run.CurrentYaw);
+            if (step == TourStepKind.Move)
+            {
+                if (run.CurrentOwn) TourMath.Place(root, head, run.CurrentStop.position, run.CurrentYaw, run.CurrentPitch);
+                else TourMath.Place(root, head, run.CurrentStop.position, run.CurrentYaw);
+            }
             if (run.StepsDone != done)
             {
                 Save();
