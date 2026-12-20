@@ -9,13 +9,13 @@ component of the version shown in the window) is the repository commit count at 
   RU/EN): open the scene, `Tools → VR Scene Optimization Audit`, run the audit; for viewpoints use
   "Add From Here" and "Estimate" — all in Edit Mode, with no headset, SteamVR, Play Mode or test package.
   The Play Mode tour stays as an optional real-frame measurement; the existing estimate is reused, not duplicated.
-- LOD collection (hypothesis 5.1, closed without a headset): renderers of a LOD group on an active GameObject
-  are collected even when the editor/SceneView has switched them off; the estimator's own LOD model by
-  viewpoint distance decides the level. Renderers disabled outside a LOD group and inactive objects stay
-  excluded, and the diagnostics no longer report editor-switched LOD renderers as inactive. Verified in batch
-  Edit Mode with editor-switched-off LOD1/LOD2 renderers and by a separate GUI test-editor SceneView
-  near/far + repaint run (`scripts\run-lod-sceneview.ps1`, test project only), where the SceneView changed
-  the visible LODs while the estimate kept counting its own level at both viewpoint positions.
+- LOD collection (hypothesis 5.1, closed without a headset): a separate GUI test-editor SceneView
+  near/far + repaint run (`scripts\run-lod-sceneview.ps1`, test project only) proved that in Edit Mode the
+  SceneView switches LOD visibility (`isVisible`), not `enabled`. The estimate therefore keeps the standard
+  active filter and never filters by `isVisible`: an active renderer the SceneView does not show is counted
+  from a viewpoint by the estimator's own LOD model, while an explicitly disabled renderer — including one
+  inside the chosen LOD level — is not counted (no fallback to another level) and is diagnosed inactive.
+  Verified in batch Edit Mode and in the GUI SceneView run.
 - Dropped frames without XR (hypothesis 5.4, no manual headset check required): with no active XR device
   (or no runtime reading) dropped frames are explicitly "no data" — −1 in the points file and the JSON
   export with `droppedAvailable: false`, "— (no data)" in the tour table — never 0 and never synthesised,

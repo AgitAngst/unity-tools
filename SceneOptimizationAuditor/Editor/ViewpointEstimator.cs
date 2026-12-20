@@ -947,25 +947,13 @@ namespace UnityTools.SceneOptimization
                 c.cullingMask = vr.cullingMask;
                 c.layerCull = vr.layerCullDistances;
             }
-            // Renderers of a LOD group are collected even when the editor/SceneView has switched them off
-            // (3.1.1, task 5.1): the Scene view state must not decide the estimate — its own LOD model picks
-            // the level for each viewpoint. (In the 2019.4 test editor the SceneView switches LOD visibility
-            // without touching enabled; the collection is robust to either state.) A GameObject inactive in
-            // the hierarchy, or a renderer disabled outside a LOD group, stays excluded.
-            var lodMembers = new HashSet<Renderer>();
-            foreach (var lodGroup in ViewpointPlacer.AllActive<LODGroup>())
-                foreach (var lod in lodGroup.GetLODs())
-                    foreach (var r in lod.renderers)
-                        if (r != null) lodMembers.Add(r);
-            c.inactiveItems.AddRange(InactiveItems(lodMembers));
+            c.inactiveItems.AddRange(InactiveItems());
             c.inactiveCount = c.inactiveItems.Count;
 
             var index = new Dictionary<Renderer, Item>();
             int seenItems = 0;
-            foreach (var r in ViewpointPlacer.AllEverywhere<Renderer>())
+            foreach (var r in ViewpointPlacer.AllActive<Renderer>())
             {
-                if (!r.gameObject.activeInHierarchy) continue;
-                if (!r.enabled && !lodMembers.Contains(r)) continue;
                 if (cancel != null && ++seenItems % 64 == 0 && cancel.Check()) return c;
                 int slots = SceneAuditor.SlotCount(r);
                 if (slots == 0) continue;
@@ -1041,14 +1029,15 @@ namespace UnityTools.SceneOptimization
         }
 
         // Renderers the collection skips because they are inactive or disabled, kept for the diagnostics
-        // (counts, names and highlight bounds — fixes F8). A LOD-group renderer switched off by the editor
-        // is collected (see Collect), so it is not inactive here; on an inactive GameObject it still is.
-        static List<InactiveItem> InactiveItems(HashSet<Renderer> lodMembers)
+        // (counts, names and highlight bounds — fixes F8). Collection stays the standard active filter
+        // (3.1.1, task 5.1): an explicitly disabled renderer — also inside a LOD group — is excluded and
+        // diagnosed inactive, while an active renderer the SceneView does not show (isVisible false in
+        // Edit Mode) is collected; the collection never filters by isVisible.
+        static List<InactiveItem> InactiveItems()
         {
             var list = new List<InactiveItem>();
             foreach (var r in ViewpointPlacer.AllEverywhere<Renderer>())
-                if (!r.gameObject.activeInHierarchy || (!r.enabled && !lodMembers.Contains(r)))
-                    list.Add(new InactiveItem { bounds = r.bounds, obj = r.gameObject });
+                if (!AuditContext.IsActive(r)) list.Add(new InactiveItem { bounds = r.bounds, obj = r.gameObject });
             return list;
         }
 

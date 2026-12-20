@@ -572,9 +572,11 @@ namespace AuditTestsEditor
             UnityEngine.Object.DestroyImmediate(set);
         }
 
-        // 3.1.1 (task 5.1): in Edit Mode a SceneView can switch LOD renderers off; the estimate must still
-        // count the level its own model picks for the viewpoint — no headset, SteamVR or Play Mode involved.
-        // A renderer disabled outside a LOD group stays excluded and is the only "inactive" diagnostic.
+        // 3.1.1 (task 5.1): the GUI SceneView run proved the editor switches LOD visibility (isVisible),
+        // not enabled. Collection therefore keeps the standard active filter and never filters by
+        // isVisible: an explicitly disabled renderer inside the chosen LOD level is NOT counted (and is
+        // diagnosed inactive), while an active renderer the SceneView does not show IS counted from a
+        // viewpoint. No headset, SteamVR or Play Mode involved.
         static void LodEditor31()
         {
             NewScene("Viewpoints31-LodEditor");
@@ -596,7 +598,8 @@ namespace AuditTestsEditor
             float DistanceFor(float height) { return group.size * bias / (height * 2f * tan); }
             float far = DistanceFor(0.3f);
             root.transform.position = new Vector3(0f, 1.7f, far) - group.localReferencePoint;
-            // The editor/SceneView state: LOD1 and LOD2 off, LOD0 on; plus a disabled standalone grid in view.
+            // Explicitly disabled by the author: LOD1 (the level the 0.3 point picks) and LOD2, plus a
+            // disabled standalone grid in view. LOD0 stays enabled.
             l1.GetComponent<Renderer>().enabled = false;
             l2.GetComponent<Renderer>().enabled = false;
             var solo = MeshObject("SoloDisabled", AuditTestAssets.Grid12k, new Vector3(0f, 1.7f, far), AuditTestAssets.Plain);
@@ -605,19 +608,27 @@ namespace AuditTestsEditor
 
             var atLod1 = Estimated(new Vector3(0f, 1.7f, 0f));
             var p1 = atLod1.points[0];
-            log.AppendLine("info: editor-off LOD1 at height 0.3: tris " + p1.directions[0].tris);
-            Check(p1.directions[0].tris == 12000,
-                "editor-switched-off LOD1 is counted at screen height 0.3 in Edit Mode without a headset (LOD0, LOD2 and the disabled solo are not)");
+            log.AppendLine("info: author-disabled LOD1 at height 0.3: tris " + p1.directions[0].tris);
+            Check(p1.directions[0].tris == 0,
+                "an explicitly disabled renderer inside the chosen LOD1 level is not counted at screen height 0.3 (no level fallback, no false LOD0)");
             Check(!l1.GetComponent<Renderer>().enabled && !solo.GetComponent<Renderer>().enabled,
                 "the estimate does not switch the scene's renderers back on");
             var diag = ViewpointEstimator.Diagnostics(p1, 0, ViveProBudgets(), false, null);
-            Check(diag.exclInactive == 1 && diag.countedItems == 1 && diag.counted.Sum(e => e.tris) == 12000,
-                "diagnostics: only the disabled solo is inactive; the editor-off LOD1 renderer is counted, not inactive (inactive " + diag.exclInactive + ", counted " + diag.countedItems + ")");
+            Check(diag.exclInactive == 3 && diag.countedItems == 0,
+                "diagnostics: the disabled LOD1, LOD2 and solo are inactive (3), nothing counted (inactive " + diag.exclInactive + ", counted " + diag.countedItems + ")");
+
+            // The same renderer enabled again: counted at the same viewpoint. Enabled is the filter.
+            l1.GetComponent<Renderer>().enabled = true;
+            var enabledSet = Estimated(new Vector3(0f, 1.7f, 0f));
+            Check(enabledSet.points[0].directions[0].tris == 12000,
+                "the same LOD1 renderer enabled is counted at screen height 0.3 (12 000 tris, LOD2 and the solo stay out)");
+            UnityEngine.Object.DestroyImmediate(enabledSet);
             UnityEngine.Object.DestroyImmediate(atLod1);
 
             var atLod0 = Estimated(new Vector3(0f, 1.7f, far - DistanceFor(0.8f)));
+            log.AppendLine("info: LOD0 isVisible in batch " + l0.GetComponent<Renderer>().isVisible + ", enabled " + l0.GetComponent<Renderer>().enabled);
             Check(atLod0.points[0].directions[0].tris == 30000,
-                "near viewpoint counts LOD0 (30 000) even though the editor switched LOD1/LOD2 off");
+                "near viewpoint counts the active LOD0 (30 000) although it is not visible to any camera here (isVisible false in batch): visibility never filters the estimate");
             UnityEngine.Object.DestroyImmediate(atLod0);
 
             var atCull = Estimated(new Vector3(0f, 1.7f, far - DistanceFor(0.02f)));

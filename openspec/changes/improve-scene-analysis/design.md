@@ -80,10 +80,12 @@ LODGroup и открытым SceneView, лог чисел рендереров �
 
 **Проверки без шлема — устойчивое правило (уточнение владельца, 20.12.2026).** Установленный анализатор
 проверяет текущую сцену и ручные точки прямо в Unity Edit Mode: ни шлем, ни SteamVR, ни Play Mode, ни
-тестовый пакет для аудита и оценки не нужны, существующие инструменты не дублируются. Сбор для оценки
-включает рендереры LODGroup при активном GameObject независимо от `enabled` — редактор/SceneView может
-выключить неактуальный уровень, а решает собственная LOD‑модель по точке; отключённые вне LODGroup и
-неактивные в иерархии рендереры по‑прежнему исключены. Реальный тур в Play Mode — опциональный замер, а
+тестовый пакет для аудита и оценки не нужны, существующие инструменты не дублируются. Сбор для оценки —
+штатная фильтрация активных рендереров (`enabled`, активный GameObject): GUI‑прогон доказал, что SceneView
+в Edit Mode переключает LOD‑видимость (`isVisible`), а не `enabled`, поэтому сбор никогда не фильтрует по
+`isVisible` — активный рендерер, не показанный SceneView, считается из точки по собственной LOD‑модели, а
+явно отключённый автором рендерер внутри выбранного уровня LOD не считается и идёт в диагностику inactive.
+Реальный тур в Play Mode — опциональный замер, а
 не условие проверки. Без активного XR‑устройства dropped frames — явно «нет данных» (−1 в файле/экспорте,
 «—» в UI), не 0 и не синтетика, и исключены из выбора худшего направления и оценок скорости; показания
 рантайма при активном шлеме по‑прежнему помечены «непроверено» до подтверждения семантики счётчика.
@@ -107,11 +109,14 @@ SceneView near/far и repaint); физические проверки в пол�
 
 ## Hypotheses checked during apply (section 5)
 
-- **5.1 LOD renderers switched off by the editor** — owner clarification (20.12.2026): checks must work
-  from the editor without a headset. The collection now includes LODGroup renderers on active GameObjects
-  regardless of `enabled` (the editor/SceneView may switch a level off; the estimator's own LOD model by
-  viewpoint distance decides), verified without a headset by a batch Edit Mode test with editor-switched-off
-  LOD renderers and a GUI test-editor SceneView near/far + repaint test in the test project only
+- **5.1 LOD in the editor** — owner clarification (20.12.2026): checks must work from the editor without a
+  headset. The GUI test-editor run proved on Unity 2019.4 that the SceneView switches LOD visibility
+  (`isVisible`), not `enabled`. An earlier 3.1.1 draft ignored `enabled` inside LOD groups and thereby
+  counted explicitly author-disabled renderers; that was reverted before merge: collection keeps the
+  standard active filter (an explicitly disabled renderer inside the chosen LOD level is excluded and
+  diagnosed inactive) and never filters by `isVisible`, so an active renderer invisible in the SceneView
+  is counted from a viewpoint by the estimator's own LOD model. Verified without a headset by the batch
+  `LodEditor31` test and the GUI SceneView near/far + repaint test in the test project only
   (`scripts\run-lod-sceneview.ps1`). No physical check in a user project is claimed.
 - **5.2 Shadow passes in every direction** — model kept as the spec fixes it ("within the shadow distance",
   directional casters counted wherever the player looks). No change without the owner's word; the

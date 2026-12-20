@@ -48,7 +48,7 @@ or 1000) and, when a VR camera exists, its culling mask and per-layer cull dista
 is found the tool SHALL warn on the Viewpoints tab and in the report provenance that the estimate assumes all
 layers and the default far plane, instead of silently changing the numbers. The audit run and the estimate SHALL work in Edit Mode without a headset,
 SteamVR, Play Mode or the test package, on the current scene and on manual viewpoints. A renderer SHALL count when it is
-active and its bounds intersect the frustum; a renderer that belongs to a LOD group SHALL be collected while its GameObject is active in the hierarchy even when the editor or SceneView has switched it off (`enabled` false), because the LOD model below — not the SceneView state — decides its level, while renderers disabled outside a LOD group and inactive GameObjects SHALL stay excluded. A LOD group SHALL show the level Unity would pick from the group
+active (`enabled`, active in the hierarchy) and its bounds intersect the frustum — visibility to the SceneView (`isVisible`) SHALL NOT filter the collection, because in Edit Mode the SceneView switches LOD visibility, not `enabled`. The LOD model below decides the level of an active LOD-group renderer; an explicitly disabled renderer, including one inside the chosen LOD level, SHALL stay excluded and SHALL be diagnosed inactive. A LOD group SHALL show the level Unity would pick from the group
 size and scale, the distance to its reference point, the field of view, `QualitySettings.lodBias` and
 `maximumLODLevel`, and nothing below its last transition. Per direction the tool SHALL compute triangles of
 the visible meshes, draw calls (material slots, one per particle, line and sprite renderer, extra pixel light
@@ -85,10 +85,15 @@ previous estimate and write nothing.
 - **WHEN** the scenes have no enabled stereo camera and the user estimates viewpoints
 - **THEN** the tab warns that the estimate assumes all layers and a 1000 m far plane, and the warning is stored with the estimate
 
-#### Scenario: Editor-switched-off LOD renderer still counted by distance
-- **WHEN** in Edit Mode a LOD group's LOD1 renderer is switched off by the editor/SceneView
+#### Scenario: Explicitly disabled renderer inside the chosen LOD level
+- **WHEN** in Edit Mode a LOD group's LOD1 renderer is explicitly disabled by the author
 - **AND** a manual viewpoint stands where the group's screen height picks LOD1
-- **THEN** the estimate counts only the LOD1 renderers (not the switched-off state, not LOD0), with no headset, SteamVR or Play Mode involved
+- **THEN** the estimate counts nothing from that group at that viewpoint (no LOD1, no fallback to LOD0) and the diagnostics name the renderer inactive, with no headset, SteamVR or Play Mode involved
+
+#### Scenario: Active but not visible in the SceneView
+- **WHEN** the SceneView in Edit Mode does not show the active LOD0 renderer (`isVisible` false; the editor switches visibility, not `enabled`)
+- **AND** a manual viewpoint stands where the group's screen height picks LOD0
+- **THEN** the estimate counts the LOD0 renderers from the viewpoint as usual
 
 #### Scenario: Own prefab collider does not hide itself
 - **WHEN** a prefab carries its collider on its root and the renderer on a child, with "Account for walls" on

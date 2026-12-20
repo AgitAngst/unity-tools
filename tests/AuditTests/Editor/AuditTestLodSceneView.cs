@@ -13,9 +13,10 @@ namespace AuditTestsEditor
 {
     // Task 5.1 in the real GUI editor (test project only, scripts\run-lod-sceneview.ps1): a SceneView is
     // parked near, then far, with repaints in between, and the LOD renderers' enabled/isVisible states are
-    // recorded; the Edit Mode estimate of manual viewpoints must still count the level its own model picks
-    // for each viewpoint, whatever the SceneView switched. Visible editor only — the batch steps simulate
-    // the editor-switched-off state instead. Answers through the test server and never exits a user editor.
+    // recorded. Proven here on 2019.4: the SceneView switches isVisible, not enabled. The Edit Mode
+    // estimate must therefore count active renderers the SceneView does not show (never filter by
+    // isVisible), while an explicitly disabled renderer inside the chosen level stays excluded. Visible
+    // editor only. Answers through the test server and never exits a user editor.
     public static class AuditTestLodSceneView
     {
         static readonly StringBuilder log = new StringBuilder();
@@ -178,11 +179,18 @@ namespace AuditTestsEditor
             string diag;
             long nearTris = TrisAt(nearEye, out diag);
             log.AppendLine("info: estimate at near eye while SceneView is far: " + nearTris + " tris, diagnostics " + diag);
-            Check(nearTris == 30000, "estimate at the near viewpoint counts LOD0 (30 000 tris) regardless of the SceneView position");
-            Check(diag.Contains("inactive 0"), "no LOD renderer is diagnosed inactive just because the editor switched it off (" + diag + ")");
+            Check(nearTris == 30000, "estimate at the near viewpoint counts the active LOD0 (30 000 tris) although the far SceneView does not show it: isVisible never filters");
+            Check(diag.Contains("inactive 0"), "active LOD renderers are not diagnosed inactive merely for being invisible in the SceneView (" + diag + ")");
             long farTris = TrisAt(farEye, out diag);
             log.AppendLine("info: estimate at far eye: " + farTris + " tris, diagnostics " + diag);
             Check(farTris == 12000, "estimate at the far viewpoint counts LOD1 (12 000 tris)");
+            // The other half of the standard active filter: explicitly disabled inside the chosen level.
+            lodRenderers[1].enabled = false;
+            long disabledTris = TrisAt(farEye, out diag);
+            log.AppendLine("info: estimate at far eye with LOD1 explicitly disabled: " + disabledTris + " tris, diagnostics " + diag);
+            Check(disabledTris == 0 && diag.Contains("inactive 1"),
+                "an explicitly disabled renderer inside the chosen LOD1 level is not counted and is diagnosed inactive (1)");
+            lodRenderers[1].enabled = true;
             Check(switched, "the real SceneView near/far move actually changed the visible/enabled LOD states (see info lines)");
             Check(!EditorApplication.isPlaying, "no Play Mode was involved");
             var text = "lod-sceneview: " + (failures == 0 ? "OK" : failures + " FAILED") + "\n" + log;
