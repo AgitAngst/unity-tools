@@ -240,9 +240,18 @@ namespace UnityTools.SceneOptimization
                                 seconds = reused ? 0 : watch.Elapsed.TotalSeconds
                             };
                         }
-                        else if (estimated.Count > 0 && set.ActiveZone == null)
+                        else if (estimated.Count > 0)
                         {
-                            // No eligible viewpoint outside a zone cannot happen; keep the guard for safety.
+                            // Every estimated viewpoint is outside the active zone: there is no frame maximum,
+                            // but the points exist and the excluded count must survive (fixes F9).
+                            ctx.frame = new FrameEstimate
+                            {
+                                points = 0,
+                                excludedZone = estimated.Count,
+                                reused = reused,
+                                fallback = reused ? set.estimateFallback : ViewpointEstimator.LastCache != null && ViewpointEstimator.LastCache.fallback,
+                                seconds = reused ? 0 : watch.Elapsed.TotalSeconds
+                            };
                         }
                     }
                 }
@@ -257,6 +266,11 @@ namespace UnityTools.SceneOptimization
                 ctx.Report("FRAME_NO_VIEWPOINTS", Category.DrawCalls, Severity.Info, null, ctx.sceneTris, ctx.drawCallEstimate);
                 return true;
             }
+            if (f.points == 0)
+            {
+                ctx.Report("FRAME_OUTSIDE_ZONE", Category.DrawCalls, Severity.Info, null, f.excludedZone);
+                return true;
+            }
             FrameReport(ctx, "MESH_SCENE_TRIS", Category.Meshes, f.tris, b.sceneTrisWarning, b.sceneTrisCritical, f.trisPoint);
             FrameReport(ctx, "DC_BUDGET", Category.DrawCalls, f.drawCalls, b.drawCallsWarning, b.drawCallsCritical, f.drawCallsPoint);
             return true;
@@ -269,7 +283,14 @@ namespace UnityTools.SceneOptimization
             if (set == null || !set.HasEstimate || set.points.Count == 0 || !set.points.All(p => p.Estimated)) return false;
             if (anyDirty) return false;
             if (set.estimateScenes.Length > 0 && set.estimateScenes != ViewpointSet.SceneKey(paths)) return false;
+            // A scene saved after the estimate is stale even though it is no longer dirty (fixes F3):
+            // the scene files' write stamps are part of the provenance.
+            if (set.estimateScenesStamp.Length > 0 && set.estimateScenesStamp != ViewpointSet.ScenesStamp(paths)) return false;
             if (set.estimateWalls != set.walls) return false;
+            // An audit run always measures per-viewpoint modes; a stored estimate made under a run-wide
+            // override describes different directions and is not reused (fixes F3).
+            if (set.estimateRunMode != -1) return false;
+            if (set.estimateVersion.Length > 0 && !set.estimateVersion.StartsWith(ToolVersion.Version + ".") && set.estimateVersion != ToolVersion.Version) return false;
             if (set.estimateHeadsetId.Length > 0 && set.estimateHeadsetId != budgets.Headset.id) return false;
             if (set.estimateFov > 0f && Math.Abs(set.estimateFov - budgets.Headset.fieldOfView) > 0.01f) return false;
             if (set.estimateQuality.Length > 0 && set.estimateQuality != QualitySnapshot.Capture().name) return false;

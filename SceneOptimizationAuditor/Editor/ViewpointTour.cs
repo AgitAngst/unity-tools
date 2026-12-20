@@ -314,18 +314,12 @@ namespace UnityTools.SceneOptimization
         // A root that is its own head (a plain camera) also gets zero pitch and roll.
         public static void Place(Transform root, Transform head, Vector3 target, float yaw)
         {
-            if (root == head)
-            {
-                root.SetPositionAndRotation(target, Quaternion.Euler(0f, yaw, 0f));
-                return;
-            }
-            root.RotateAround(head.position, Vector3.up, Mathf.DeltaAngle(head.eulerAngles.y, yaw));
-            root.position += target - head.position;
+            Place(root, head, target, yaw, 0f);
         }
 
-        // The viewpoint's own direction also carries its pitch (3.1.0): a plain camera gets yaw and pitch,
-        // a rig root turns by yaw around the head and the head's pitch is set for that step. The 360° steps
-        // go through the overload above, which leaves the rig head's own pitch alone.
+        // The head always ends looking along the measured direction (fixes F2): a plain camera gets yaw and
+        // pitch; a rig root turns by yaw around the head and the head's rotation is set to yaw+pitch for the
+        // step — 0 pitch on the 360° steps, so an own step's tilt never leaks into the next direction.
         public static void Place(Transform root, Transform head, Vector3 target, float yaw, float pitch)
         {
             if (root == head)

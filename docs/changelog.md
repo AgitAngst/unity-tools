@@ -84,8 +84,10 @@ component of the version shown in the window) is the repository commit count at 
   before → now delta for the selected viewpoint and says when no previous estimate exists.
 - The JSON report's `viewpoints` block carries the estimate provenance and, when diagnostics exist,
   per-viewpoint counted/excluded totals by reason for the worst direction plus the previous-estimate
-  delta. Without diagnostics the fields stay absent (empty object with `hasDiagnostics: false`) rather
-  than zero-filled. The viewpoints CSV format is unchanged (10 columns).
+  delta. Without diagnostics the fields are absent from the JSON text (only the `hasDiagnostics` /
+  `hasPrevious` flags remain) rather than zero-filled, and a partial estimate's provenance
+  (`hasPartial`, `partialAt`, `partialCount`, `partialWallsCounted`, per-point `partial`) is reported
+  alongside the full estimate's. The viewpoints CSV format is unchanged (10 columns).
 
 ### Hypotheses checked before promising anything
 

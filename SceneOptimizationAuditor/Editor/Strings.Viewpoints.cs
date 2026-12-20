@@ -157,6 +157,11 @@ namespace UnityTools.SceneOptimization
             Add("ui.vp.leader.dc", "Most draw calls: {0}", "Больше всего draw calls: {0}");
             Add("ui.vp.leader.transparent", "Most transparent: {0}", "Больше всего прозрачного: {0}");
             Add("ui.vp.prev.none", "No previous estimate to compare with.", "Предыдущей оценки для сравнения нет.");
+            Add("ui.vp.prev.delta", "Change: {0} draw calls · {1} tris", "Изменение: {0} draw calls · {1} треуг.");
+            Add("ui.vp.prev.max", "Set maxima before: {0} draw calls · {1} tris", "Максимумы набора было: {0} draw calls · {1} треуг.");
+            Add("ui.vp.summary.allOutside", "Viewpoints: {0} · every estimated viewpoint is outside the player zone — excluded from the frame maxima", "Точек: {0} · все оценённые точки вне зоны игрока — исключены из максимумов кадра");
+            Add("ui.vp.diag.notRecorded", "No diagnostics recorded for this estimate.", "Диагностика для этой оценки не записана.");
+            Add("ui.vp.heavy.note", "Draw calls here exclude shadow passes and the stereo doubling, so they add up to less than the direction total.", "Draw calls здесь без проходов теней и без удвоения стерео, поэтому сумма меньше итога направления.");
             Add("ui.vp.prev", "Before: {0} draw calls · {1} tris · {2}", "Было: {0} draw calls · {1} треуг. · {2}");
             Add("ui.vp.prev.now", "Now: {0} draw calls · {1} tris", "Стало: {0} draw calls · {1} треуг.");
             Add("ui.vp.diag.title", "Counted and excluded", "Учтено и исключено");

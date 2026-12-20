@@ -17,6 +17,8 @@ namespace UnityTools.SceneOptimization
         public int copies;
         public long tris;
         public int drawCalls;
+        // Approximate shadow-pass draw calls of these sources (directional lights), not in drawCalls above.
+        public int shadowDrawCalls;
         public float transparentPercent;
         // Keys of the marks: "far", "nolod", "shadow", "transparent".
         public readonly List<string> marks = new List<string>();
@@ -65,6 +67,15 @@ namespace UnityTools.SceneOptimization
         public Viewpoint byTransparent;
     }
 
+    // Previous maxima over a set of viewpoints, for the before/after comparison (fixes F4).
+    public sealed class PrevMaxima
+    {
+        public bool has;
+        public long tris;
+        public int drawCalls;
+        public float transparentPercent;
+    }
+
     // One ranked culprit across all viewpoints (3.1.0): a source, how many viewpoints and copies, its total
     // contribution and the approximate saving of the obvious remedy.
     public sealed class CulpritEntry
@@ -75,6 +86,7 @@ namespace UnityTools.SceneOptimization
         public int copies;
         public long tris;
         public int drawCalls;
+        public int shadowDrawCalls;
         public float transparentPercent;
         public readonly List<string> marks = new List<string>();
         public readonly List<GameObject> objects = new List<GameObject>();
@@ -143,8 +155,20 @@ namespace UnityTools.SceneOptimization
             public float fov;
             public float aspect;
             public int inactiveCount;
+            // Identity of the collection: which scenes, which camera was asked for, and the estimate it
+            // belongs to. CacheMatches compares all of it before the collection may be shared (fixes F1).
+            public string sceneKey = "";
+            public string requestedCamera = "";
+            public string estimatedAtKey = "";
+            public readonly List<InactiveItem> inactiveItems = new List<InactiveItem>();
             // A wall raycast overflowed its buffer during the current point: walls were approximate there.
             public bool wallOverflow;
+        }
+
+        public sealed class InactiveItem
+        {
+            public Bounds bounds;
+            public GameObject obj;
         }
 
         // The collection of the last successful estimate, reused by Heavy and the diagnostics of the same run
@@ -156,8 +180,18 @@ namespace UnityTools.SceneOptimization
         public static bool CacheMatches(ViewpointSet set)
         {
             if (lastCache == null || set == null || set.estimatedAt.Length == 0) return false;
-            return lastCache.cameraName == (set.estimateCamera ?? "") && lastCache.fallback == set.estimateFallback &&
-                   lastCache.qualityName == (set.estimateQuality ?? "") && lastCache.headsetId == (set.estimateHeadsetId ?? "");
+            var page = set.estimateVersion ?? "";
+            if (page.Length > 0 && !page.StartsWith(ToolVersion.Version + ".") && page != ToolVersion.Version) return false;
+            return lastCache.estimatedAtKey == set.estimatedAt &&
+                   lastCache.sceneKey == ViewpointSet.SceneKey(ViewpointSet.LoadedScenePaths()) &&
+                   lastCache.sceneKey == ViewpointSet.SceneKey(set.scenes.Length > 0 ? set.scenes : ViewpointSet.LoadedScenePaths()) &&
+                   lastCache.cameraName == (set.estimateCamera ?? "") &&
+                   lastCache.requestedCamera == (set.estimateCameraName ?? "") &&
+                   lastCache.fallback == set.estimateFallback &&
+                   lastCache.qualityName == (set.estimateQuality ?? "") &&
+                   lastCache.headsetId == (set.estimateHeadsetId ?? "") &&
+                   Math.Abs(lastCache.fov - set.estimateFov) < 0.01f &&
+                   Math.Abs(lastCache.aspect - set.estimateAspect) < 0.01f;
         }
 
         // The camera an estimate sees through: the user's explicit choice from the set, else the automatic VR
@@ -224,18 +258,37 @@ namespace UnityTools.SceneOptimization
                 results.Add(new KeyValuePair<Viewpoint, List<ViewDirection>>(point, dirs));
             }
             // Commit only on success: a cancel anywhere above keeps the previous estimate untouched.
+            // The previous snapshot is kept only under the same model (walls + run mode) as the estimate it
+            // replaces; a different model clears it instead of comparing unlike numbers (fixes F4).
+            bool hadGlobal = set.estimatedAt.Length > 0;
             foreach (var pair in results)
             {
                 var point = pair.Key;
+                // The model this viewpoint was last estimated under: the partial run's if it was covered by
+                // it, else the last full estimate's.
+                bool coveredByPartial = set.partialIds != null && set.partialIds.Contains(point.id);
+                bool sameModel = coveredByPartial
+                    ? walls == set.partialWalls && runMode == set.partialRunMode
+                    : !hadGlobal || (walls == set.estimateWalls && runMode == set.estimateRunMode);
                 if (point.Estimated)
                 {
-                    var prev = point.Worst;
-                    point.hasPrev = true;
-                    point.prevYaw = prev.yaw;
-                    point.prevPitch = prev.pitch;
-                    point.prevTris = prev.tris;
-                    point.prevDrawCalls = prev.drawCalls;
-                    point.prevTransparentPercent = prev.transparentPercent;
+                    if (sameModel)
+                    {
+                        var prev = point.Worst;
+                        point.hasPrev = true;
+                        point.prevYaw = prev.yaw;
+                        point.prevPitch = Viewpoint.NormalizePitch(prev.pitch);
+                        point.prevTris = prev.tris;
+                        point.prevDrawCalls = prev.drawCalls;
+                        point.prevTransparentPercent = prev.transparentPercent;
+                    }
+                    else
+                    {
+                        point.hasPrev = false;
+                        point.prevTris = 0;
+                        point.prevDrawCalls = 0;
+                        point.prevTransparentPercent = 0f;
+                    }
                 }
                 point.directions = pair.Value;
                 point.worst = WorstOf(pair.Value);
@@ -250,6 +303,8 @@ namespace UnityTools.SceneOptimization
                 set.partialIds = which.Select(p => p.id).ToList();
                 set.partialWalls = walls;
                 set.partialFallback = cache.fallback;
+                set.partialRunMode = runMode;
+                cache.estimatedAtKey = set.partialAt;
             }
             else
             {
@@ -264,8 +319,12 @@ namespace UnityTools.SceneOptimization
                 set.estimateFallback = cache.fallback;
                 set.estimateQuality = cache.qualityName;
                 set.estimateScenes = ViewpointSet.SceneKey(set.scenes);
+                set.estimateRunMode = runMode;
+                set.estimateScenesStamp = ViewpointSet.ScenesStamp(set.scenes);
                 set.partialAt = "";
                 set.partialIds = new List<string>();
+                set.partialRunMode = -1;
+                cache.estimatedAtKey = set.estimatedAt;
                 if (cache.fallback)
                     Debug.LogWarning("[SceneAudit] Viewpoint estimate without a VR camera: all layers and the default far plane (" +
                                      VRBudgets.ViewFar.ToString("0", CultureInfo.InvariantCulture) + " m) are assumed.");
@@ -368,12 +427,29 @@ namespace UnityTools.SceneOptimization
             if (mode != ViewDirectionMode.Around && p.hasYaw)
             {
                 float ownYaw = Mathf.Repeat(p.yaw, 360f);
-                bool duplicate = Mathf.Abs(p.pitch) < 0.5f &&
+                bool duplicate = Mathf.Abs(Viewpoint.NormalizePitch(p.pitch)) < 0.5f &&
                                  specs.Any(s => Mathf.Abs(Mathf.DeltaAngle(s.yaw, ownYaw)) < 0.5f);
                 if (!duplicate) specs.Add(new DirectionSpec(ownYaw, p.pitch, true));
             }
             if (specs.Count == 0 && p.hasYaw) specs.Add(new DirectionSpec(Mathf.Repeat(p.yaw, 360f), p.pitch, true));
             return specs;
+        }
+
+        // Previous maxima over a set: the largest previous triangles / draw calls / transparent share among
+        // viewpoints that kept a comparable previous estimate (fixes F4).
+        public static PrevMaxima PrevMaximaOf(IEnumerable<Viewpoint> points)
+        {
+            var maxima = new PrevMaxima();
+            if (points == null) return maxima;
+            foreach (var p in points)
+            {
+                if (p == null || !p.hasPrev) continue;
+                maxima.has = true;
+                maxima.tris = Math.Max(maxima.tris, p.prevTris);
+                maxima.drawCalls = Math.Max(maxima.drawCalls, p.prevDrawCalls);
+                maxima.transparentPercent = Math.Max(maxima.transparentPercent, p.prevTransparentPercent);
+            }
+            return maxima;
         }
 
         // Directions of a viewpoint: every 45 degrees, plus its own one for manual viewpoints and cameras.
@@ -602,13 +678,18 @@ namespace UnityTools.SceneOptimization
         // A shared collection (the estimate's own) avoids collecting the scenes again.
         public static List<HeavyEntry> Heavy(Viewpoint p, int directionIndex, VRBudgets budgets, bool walls, bool byDrawCalls, ViewCache shared = null)
         {
-            var diag = Diagnostics(p, directionIndex, budgets, walls, shared);
-            var list = diag.counted;
-            if (diag.countedItems == 0) return list;
+            var list = HeavyAll(p, directionIndex, budgets, walls, shared);
             return (byDrawCalls
                     ? list.OrderByDescending(e => e.drawCalls).ThenByDescending(e => e.tris)
                     : list.OrderByDescending(e => e.tris).ThenByDescending(e => e.drawCalls))
                 .Take(VRBudgets.HeavyTop).ToList();
+        }
+
+        // Every counted source of a direction, uncapped (fixes F5): the global culprits ranking sums these,
+        // the panel's "What is heavy here" is the capped Heavy above.
+        public static List<HeavyEntry> HeavyAll(Viewpoint p, int directionIndex, VRBudgets budgets, bool walls, ViewCache shared = null)
+        {
+            return Diagnostics(p, directionIndex, budgets, walls, shared).counted;
         }
 
         // Counted and excluded of one direction, with reasons: the diagnostics breakdown of the same pass
@@ -618,7 +699,9 @@ namespace UnityTools.SceneOptimization
             UseHeadset(budgets.Headset);
             var diag = new DirectionDiagnostics();
             if (p == null || !p.Estimated || directionIndex < 0 || directionIndex >= p.directions.Count) return diag;
-            var c = shared ?? lastCache ?? Collect("", null);
+            // No shared collection means collect now (with the caller's camera choice passed via shared
+            // callers): never fall back to another run's cache, which may be a different scene (fixes F1).
+            var c = shared ?? Collect("", null);
             if (walls) Physics.SyncTransforms();
             var eye = p.position;
             var levels = LevelsFor(c, eye);
@@ -629,7 +712,16 @@ namespace UnityTools.SceneOptimization
             var hidden = walls ? WallTest(c, eye) : null;
             var list = new List<HeavyEntry>();
             var byKey = new Dictionary<string, HeavyEntry>();
-            diag.exclInactive = c.inactiveCount;
+            diag.exclInactive = c.inactiveItems.Count;
+            foreach (var inactive in c.inactiveItems)
+            {
+                List<GameObject> objects;
+                if (!diag.excluded.TryGetValue("inactive", out objects)) diag.excluded["inactive"] = objects = new List<GameObject>();
+                if (inactive.obj != null && !objects.Contains(inactive.obj)) objects.Add(inactive.obj);
+                List<Bounds> bounds;
+                if (!diag.excludedBounds.TryGetValue("inactive", out bounds)) diag.excludedBounds["inactive"] = bounds = new List<Bounds>();
+                bounds.Add(inactive.bounds);
+            }
             for (int i = 0; i < c.items.Count; i++)
             {
                 var it = c.items[i];
@@ -661,6 +753,7 @@ namespace UnityTools.SceneOptimization
                 }
                 entry.tris += it.tris;
                 entry.drawCalls += it.slots * (1 + it.pixelLights);
+                if (it.casts) entry.shadowDrawCalls += it.slots * c.cascades * c.directionalShadowLights;
                 double share = it.transparent ? Coverage(viewProj, eye, it.bounds) : 0;
                 entry.transparentPercent += (float)Math.Round(share * 100.0, 1);
                 float size = Mathf.Max(it.bounds.size.x, Mathf.Max(it.bounds.size.y, it.bounds.size.z));
@@ -693,11 +786,12 @@ namespace UnityTools.SceneOptimization
         {
             var ranked = new List<CulpritEntry>();
             if (set == null) return ranked;
-            var c = shared ?? lastCache ?? Collect(set.estimateCameraName);
+            var c = shared ?? (CacheMatches(set) ? lastCache : Collect(set.estimateCameraName));
             var byKey = new Dictionary<string, CulpritEntry>();
-            foreach (var p in set.points.Where(x => x.Estimated))
+            foreach (var p in set.points.Where(x => x.Estimated && !set.OutsideZone(x)))
             {
-                var entries = Heavy(p, p.worst, budgets, walls, false, c);
+                // Uncapped: a source ranked below HeavyTop in every viewpoint still counts here (fixes F5).
+                var entries = HeavyAll(p, p.worst, budgets, walls, c);
                 foreach (var e in entries)
                 {
                     CulpritEntry culprit;
@@ -711,6 +805,7 @@ namespace UnityTools.SceneOptimization
                     culprit.copies += e.copies;
                     culprit.tris += e.tris;
                     culprit.drawCalls += e.drawCalls;
+                    culprit.shadowDrawCalls += e.shadowDrawCalls;
                     culprit.transparentPercent += e.transparentPercent;
                     foreach (var mark in e.marks) if (!culprit.marks.Contains(mark)) culprit.marks.Add(mark);
                     foreach (var o in e.objects) if (o != null && !culprit.objects.Contains(o)) culprit.objects.Add(o);
@@ -727,21 +822,27 @@ namespace UnityTools.SceneOptimization
             culprit.savingTris = 0;
             culprit.savingDrawCalls = 0;
             culprit.remedy = "";
+            // Every applicable remedy contributes (fixes F5): the shadow saving is the estimated shadow
+            // passes themselves, not a share of the shadow-free draw calls; the remedy named is the
+            // largest component.
+            double best = -1;
             if (culprit.marks.Contains("nolod") || culprit.marks.Contains("far"))
             {
-                culprit.savingTris = culprit.tris * 6 / 10;
-                culprit.savingDrawCalls = culprit.drawCalls * 3 / 10;
-                culprit.remedy = culprit.marks.Contains("nolod") ? "nolod" : "far";
+                culprit.savingTris += culprit.tris * 6 / 10;
+                culprit.savingDrawCalls += culprit.drawCalls * 3 / 10;
+                double effect = culprit.savingTris / 1000.0 + culprit.drawCalls * 3 / 10;
+                if (effect > best) { best = effect; culprit.remedy = culprit.marks.Contains("nolod") ? "nolod" : "far"; }
             }
-            else if (culprit.marks.Contains("shadow"))
+            if (culprit.marks.Contains("shadow") && culprit.shadowDrawCalls > 0)
             {
-                culprit.savingDrawCalls = culprit.drawCalls / 2;
-                culprit.remedy = "shadow";
+                culprit.savingDrawCalls += culprit.shadowDrawCalls;
+                if (culprit.shadowDrawCalls > best) { best = culprit.shadowDrawCalls; culprit.remedy = "shadow"; }
             }
-            else if (culprit.marks.Contains("transparent"))
+            if (culprit.marks.Contains("transparent"))
             {
-                culprit.savingDrawCalls = culprit.drawCalls / 3;
-                culprit.remedy = "transparent";
+                int saving = culprit.drawCalls / 3;
+                culprit.savingDrawCalls += saving;
+                if (saving > best) { best = saving; culprit.remedy = "transparent"; }
             }
         }
 
@@ -786,13 +887,16 @@ namespace UnityTools.SceneOptimization
             c.fallback = fallback;
             c.fov = FieldOfView;
             c.aspect = Aspect;
+            c.sceneKey = ViewpointSet.SceneKey(ViewpointSet.LoadedScenePaths());
+            c.requestedCamera = chosenCamera ?? "";
             if (vr != null)
             {
                 c.far = vr.farClipPlane;
                 c.cullingMask = vr.cullingMask;
                 c.layerCull = vr.layerCullDistances;
             }
-            c.inactiveCount = InactiveRenderers();
+            c.inactiveItems.AddRange(InactiveItems());
+            c.inactiveCount = c.inactiveItems.Count;
 
             var index = new Dictionary<Renderer, Item>();
             int seenItems = 0;
@@ -872,13 +976,14 @@ namespace UnityTools.SceneOptimization
             return c;
         }
 
-        // Renderers the collection skips because they are inactive or disabled, counted for the diagnostics.
-        static int InactiveRenderers()
+        // Renderers the collection skips because they are inactive or disabled, kept for the diagnostics
+        // (counts, names and highlight bounds — fixes F8).
+        static List<InactiveItem> InactiveItems()
         {
-            int n = 0;
+            var list = new List<InactiveItem>();
             foreach (var r in ViewpointPlacer.AllEverywhere<Renderer>())
-                if (!AuditContext.IsActive(r)) n++;
-            return n;
+                if (!AuditContext.IsActive(r)) list.Add(new InactiveItem { bounds = r.bounds, obj = r.gameObject });
+            return list;
         }
 
         // Source of a renderer for grouping: its prefab or model asset, else its mesh asset, else the object name.

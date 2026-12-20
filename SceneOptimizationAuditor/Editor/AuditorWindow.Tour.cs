@@ -467,7 +467,7 @@ namespace UnityTools.SceneOptimization
                 if (Event.current.type == EventType.Repaint)
                     EditorGUI.DrawRect(rect, i == shown ? SelectionColor : Tint(EditorGUIUtility.isProSkin ? Color.white : Color.black, i % 2 == 0 ? 0.04f : 0.07f));
                 x = rect.x + 4f;
-                var label = DirectionLabel(d.yaw) + (Mathf.Abs(d.pitch) > 0.5f ? " · " + Mathf.RoundToInt(d.pitch) + "°" : "") + (i == m.worst ? "  " + Strings.Get("ui.vp.worst") : "");
+                var label = DirectionLabel(d.yaw) + (Mathf.Abs(Viewpoint.NormalizePitch(d.pitch)) > 0.5f ? " · " + Mathf.RoundToInt(Viewpoint.NormalizePitch(d.pitch)) + "°" : "") + (i == m.worst ? "  " + Strings.Get("ui.vp.worst") : "");
                 GUI.Label(new Rect(x, rect.y + 2f, widths[0] - 4f, 16f), label, i == m.worst ? EditorStyles.boldLabel : EditorStyles.label);
                 x += widths[0];
                 var cells = new[]

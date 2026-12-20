@@ -441,8 +441,21 @@ namespace AuditTestsEditor
             TourMath.Place(rig.transform, head.transform, new Vector3(0f, 1.7f, 0f), 90f, -30f);
             Check(Vector3.Distance(head.transform.position, new Vector3(0f, 1.7f, 0f)) < 0.01f && Mathf.Abs(Mathf.DeltaAngle(head.transform.eulerAngles.x, -30f)) < 0.5f,
                 "tour step of the own direction pitches the rig head");
+            // Fixes F2: the next 360 step must not inherit the own step's pitch.
+            TourMath.Place(rig.transform, head.transform, new Vector3(0f, 1.7f, 0f), 180f);
+            Check(Mathf.Abs(Mathf.DeltaAngle(head.transform.eulerAngles.x, 0f)) < 0.5f && Mathf.Abs(Mathf.DeltaAngle(head.transform.eulerAngles.y, 180f)) < 0.5f,
+                "the 360 step after an own pitched step levels the rig head back to pitch 0");
             UnityEngine.Object.DestroyImmediate(cam.gameObject);
             UnityEngine.Object.DestroyImmediate(rig);
+
+            // Fixes F7: pitch is stored signed; 350 degrees up is -10, and a near-zero tilt still dedupes.
+            var pitchSet = ScriptableObject.CreateInstance<ViewpointSet>();
+            var up = pitchSet.AddManual(Vector3.zero, 0f, 350f);
+            Check(Mathf.Abs(up.pitch + 10f) < 0.01f, "a camera looking up 10 degrees stores pitch -10, not 350");
+            up.pitch = 359.6f;
+            up.dirMode = ViewDirectionMode.Both;
+            Check(ViewpointEstimator.DirectionsOf(up).Count == 8, "a stored pitch of 359.6 still dedupes against the 360 set");
+            UnityEngine.Object.DestroyImmediate(pitchSet);
         }
 
         static void Scene31()
@@ -457,6 +470,9 @@ namespace AuditTestsEditor
             Atomic31();
             Cli31();
             Near31();
+            Clean31();
+            Report31();
+            AllOutside31();
         }
 
         static void OldFile31()
@@ -478,6 +494,16 @@ namespace AuditTestsEditor
             NewScene("Viewpoints31-Pitch");
             MeshObject("Down", AuditTestAssets.Grid12k, new Vector3(0f, -2f, 3f), AuditTestAssets.Plain);
             MeshObject("Front", AuditTestAssets.Grid12k, new Vector3(0f, 1.7f, 5f), AuditTestAssets.Plain);
+            // Fixes F7 through the real camera path: looking up 10 degrees reads eulerAngles.x = 350.
+            var camGo = new GameObject("UpCam");
+            camGo.transform.rotation = Quaternion.Euler(-10f, 30f, 0f);
+            var cam = camGo.AddComponent<Camera>();
+            cam.stereoTargetEye = StereoTargetEyeMask.None;
+            float camStep;
+            var camPoints = ViewpointPlacer.Place(new PlacementSettings { navMesh = false, teleports = false, cameras = true, rays = false, step = 4f }, out camStep);
+            var camPoint = camPoints.FirstOrDefault(q => q.kind == ViewpointKind.Camera);
+            Check(camPoint != null && Mathf.Abs(camPoint.pitch + 10f) < 0.01f && Mathf.Abs(Mathf.DeltaAngle(camPoint.yaw, 30f)) < 0.01f,
+                "a scene camera looking up 10 degrees stores pitch -10, not 350");
             EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene());
             var set = ViewpointSet.Load(new[] { EditorSceneManager.GetActiveScene().path });
             // Unity eulerAngles.x positive looks down, which is how the camera's pitch is stored.
@@ -496,6 +522,26 @@ namespace AuditTestsEditor
             var other = new VRBudgets();
             other.targetHeadset = "Index";
             Check(!SceneAuditor.Reusable(set, set.scenes, false, other), "another headset budget makes the stored estimate stale for reuse");
+            // Fixes F3: run-mode override, estimate version and a saved scene edit all break reuse.
+            set.estimateRunMode = (int)ViewDirectionMode.Own;
+            Check(!SceneAuditor.Reusable(set, set.scenes, false, budgets), "an estimate made under a run-wide mode override is not reused by an audit run");
+            set.estimateRunMode = -1;
+            var version = set.estimateVersion;
+            set.estimateVersion = "3.0.0.64";
+            Check(!SceneAuditor.Reusable(set, set.scenes, false, budgets), "an estimate from another tool version is not reused");
+            set.estimateVersion = version;
+            EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene());
+            Check(!SceneAuditor.Reusable(set, set.scenes, false, budgets), "a scene saved after the estimate (no longer dirty) is stale for reuse");
+            // Fixes F1: the shared collection is bound to this scene set and estimate.
+            var pointA = set.points[0];
+            NewScene("Viewpoints31-CacheB");
+            // Below the pitched own direction of pointA (80 degrees down), so the fresh collection sees it.
+            Box("OnlyB", new Vector3(0f, -0.5f, 0.8f), Vector3.one, AuditTestAssets.Plain, false);
+            EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene());
+            Check(!ViewpointEstimator.CacheMatches(set), "after switching scenes the previous collection no longer matches the set");
+            var diagB = ViewpointEstimator.Diagnostics(pointA, 0, budgets, false, null);
+            log.AppendLine("info: scene B diagnostics counted " + diagB.countedItems);
+            Check(diagB.countedItems == 1, "diagnostics without a shared collection collects the current scene, not the previous run's cache");
             UnityEngine.Object.DestroyImmediate(set);
         }
 
@@ -574,7 +620,25 @@ namespace AuditTestsEditor
             Check(set.estimatedAt == at && set.partialAt.Length > 0 && set.partialIds.Count == 1 && set.partialIds[0] == p1.id,
                 "a partial estimate keeps the global provenance and records its own");
             Check(ReferenceEquals(p2.directions, p2Dirs) && p2.Worst.tris == p2Tris, "a partial estimate does not touch the other viewpoints");
-            Check(p1.hasPrev, "re-estimating keeps the previous worst values for comparison");
+            // Fixes F4: a different walls mode is a different model — no comparison snapshot is kept across it.
+            Check(!p1.hasPrev, "re-estimating under another walls mode clears the comparison snapshot instead of comparing unlike numbers");
+            // The report carries the partial provenance and marks the covered viewpoint (fixes F6).
+            var partialAudit = SceneAuditor.RunFullAudit(ViveProBudgets(), false);
+            var partialReport = JsonUtility.FromJson<ReportExporter.ReportDto>(ReportExporter.ToJson(partialAudit, null, set));
+            Check(partialReport.viewpoints.hasPartial && partialReport.viewpoints.partialCount == 1 && partialReport.viewpoints.partialWallsCounted,
+                "the JSON report carries the partial estimate provenance");
+            Check(partialReport.viewpoints.points.Any(q => q.partial), "the JSON report marks the partially estimated viewpoint");
+            // A second partial under the same (partial) model keeps a snapshot, and the delta is the real difference.
+            var beforeSecond = p1.Worst.tris;
+            MeshObject("Grid2", AuditTestAssets.Grid12k, new Vector3(-2f, 1.7f, 5f), AuditTestAssets.Plain);
+            Check(ViewpointEstimator.Estimate(set, new List<Viewpoint> { p1 }, true, null, ViveProBudgets()), "second partial estimate runs");
+            Check(p1.hasPrev && p1.prevTris == beforeSecond && ViewpointEstimator.MaxTris(p1) == beforeSecond + 12000,
+                "re-estimating under the same model keeps the previous worst values; the delta is the added grid");
+            var prevMaxima = ViewpointEstimator.PrevMaximaOf(set.points);
+            Check(prevMaxima.has && prevMaxima.tris == beforeSecond, "set previous maxima come from the kept snapshots");
+            p1.ClearEstimate();
+            Check(!p1.hasPrev, "clearing an estimate also clears its comparison snapshot");
+            ViewpointEstimator.Estimate(set, new List<Viewpoint> { p1 }, true, null, ViveProBudgets());
             // Cancel with walls on, at the first point: nothing changes.
             var beforeAt = set.estimatedAt;
             var beforeTris = p1.Worst.tris;
@@ -598,8 +662,13 @@ namespace AuditTestsEditor
                 copy.transform.position = new Vector3(-3f + i * 0.6f, 1.7f, 10f);
                 copy.transform.localScale = Vector3.one * 0.5f;
             }
-            var caster = Box("Caster", new Vector3(20f, 1.7f, 10f), new Vector3(0.2f, 0.2f, 0.2f), AuditTestAssets.Plain, false);
+            // Fixes F5: the competing caster stands inside the viewpoints' frustums, lit by a shadow-casting sun.
+            var caster = Box("Caster", new Vector3(2f, 1.7f, 10f), new Vector3(0.2f, 0.2f, 0.2f), AuditTestAssets.Plain, false);
             caster.GetComponent<MeshRenderer>().shadowCastingMode = ShadowCastingMode.On;
+            var sun = new GameObject("Sun").AddComponent<Light>();
+            sun.type = LightType.Directional;
+            sun.lightmapBakeType = LightmapBakeType.Realtime;
+            sun.shadows = LightShadows.Soft;
             EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene());
             var set = ViewpointSet.Load(new[] { EditorSceneManager.GetActiveScene().path });
             for (int i = 0; i < 12; i++)
@@ -615,6 +684,11 @@ namespace AuditTestsEditor
             var reco = ViewpointEstimator.Recommendations(culprits);
             Check(reco.Count > 0 && reco[0].key == prefabPath && reco[0].savingTris > 0,
                 "the no-LOD prefab tops the recommendations with an approximate triangles saving");
+            var casterCulprit = culprits.FirstOrDefault(z => z.objects.Contains(caster));
+            log.AppendLine("info: caster culprit " + (casterCulprit == null ? "missing" : "shadowDC=" + casterCulprit.shadowDrawCalls + " saveDC=" + casterCulprit.savingDrawCalls + " marks=" + string.Join(",", casterCulprit.marks.ToArray())));
+            Check(casterCulprit != null && casterCulprit.savingDrawCalls > 0 && reco.Contains(casterCulprit),
+                "the small caster inside the frustums is ranked with a real shadow-pass saving, below the prefab");
+            Check(!ReferenceEquals(reco[0], casterCulprit), "recommendations sort the no-LOD prefab above the single caster");
             UnityEngine.Object.DestroyImmediate(set);
         }
 
@@ -636,6 +710,17 @@ namespace AuditTestsEditor
             float stepD;
             var preview10 = ViewpointPlacer.Place(settings, null, out stepD, survey, true);
             Check(preview4.Count >= preview10.Count && preview10.Count > 0, "the preview count follows the step slider from the cached survey");
+
+            // Fixes F10: on a rays-only floor the cached preview counts the same nodes as the real placement.
+            NewScene("Viewpoints31-SurveyRays");
+            Box("Floor", new Vector3(0f, -0.1f, 0f), new Vector3(20f, 0.2f, 20f), AuditTestAssets.Plain, true);
+            EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene());
+            var raySurvey = ViewpointPlacer.Look();
+            var raySettings = new PlacementSettings { navMesh = false, teleports = false, cameras = false, rays = true, step = 4f };
+            float realStep, previewStep;
+            var real = ViewpointPlacer.Place(raySettings, null, out realStep, raySurvey, false);
+            var preview = ViewpointPlacer.Place(raySettings, null, out previewStep, raySurvey, true);
+            Check(preview.Count == real.Count, "rays preview from cached raycasts matches the real placement count (" + preview.Count + " vs " + real.Count + ")");
         }
 
         static void Atomic31()
@@ -709,6 +794,63 @@ namespace AuditTestsEditor
             log.AppendLine("info: near-touching transparent forward " + p.directions[0].transparentPercent + " %");
             Check(p.directions[0].transparentPercent >= 100f, "transparent bounds containing the eye count as the whole screen");
             UnityEngine.Object.DestroyImmediate(set);
+        }
+
+        static void Clean31()
+        {
+            NewScene("Viewpoints31-Clean");
+            Box("Seen", new Vector3(0f, 1.7f, 5f), Vector3.one, AuditTestAssets.Plain, false);
+            var off = Box("Off", new Vector3(0f, 1.7f, 8f), Vector3.one, AuditTestAssets.Plain, false);
+            off.GetComponent<Renderer>().enabled = false;
+            EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene());
+            var set = Estimated(new Vector3(0f, 1.7f, 0f));
+            var diag = ViewpointEstimator.Diagnostics(set.points[0], 0, ViveProBudgets(), false);
+            log.AppendLine("info: clean diag counted=" + diag.countedItems + " frustum=" + diag.exclFrustum + " inactive=" + diag.exclInactive + " inactiveBounds=" + diag.BoundsOf("inactive").Count);
+            Check(diag.countedItems == 1 && diag.exclFrustum == 0 && diag.exclLod == 0 && diag.exclLayer == 0 && diag.exclWalls == 0,
+                "a direction that excludes nothing (per-direction reasons) is reachable and says so");
+            Check(diag.exclInactive == 1 && diag.BoundsOf("inactive").Count == 1 && diag.Of("inactive").Contains(off),
+                "the disabled renderer is counted inactive with its bounds, so the highlight has something to draw");
+            UnityEngine.Object.DestroyImmediate(set);
+        }
+
+        static void Report31()
+        {
+            NewScene("Viewpoints31-Report");
+            Box("Seen", new Vector3(0f, 1.7f, 5f), Vector3.one, AuditTestAssets.Plain, false);
+            EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene());
+            var set = ViewpointSet.Load(new[] { EditorSceneManager.GetActiveScene().path });
+            var p = set.AddManual(new Vector3(0f, 1.7f, 0f), 0f);
+            p.directions = new List<ViewDirection> { new ViewDirection { yaw = 0f, tris = 12, drawCalls = 1 } };
+            p.worst = 0;
+            set.estimatedAt = DateTime.Now.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+            var audit = SceneAuditor.RunFullAudit(ViveProBudgets(), false);
+            var raw = ReportExporter.ToJson(audit, null, set);
+            log.AppendLine("info: report without diagnostics contains diagnostics field: " + raw.Contains("\"diagnostics\""));
+            Check(!raw.Contains("\"diagnostics\"") && !raw.Contains("\"previous\""),
+                "without diagnostics or a previous estimate the JSON fields are absent, not zero-filled");
+            var dto = JsonUtility.FromJson<ReportExporter.ReportDto>(raw);
+            Check(dto.viewpoints.points.Length == 1 && !dto.viewpoints.points[0].hasDiagnostics && !dto.viewpoints.points[0].hasPrevious,
+                "the report flags stay false while the blocks are absent");
+            UnityEngine.Object.DestroyImmediate(set);
+        }
+
+        static void AllOutside31()
+        {
+            var path = NewScene("Viewpoints31-AllOutside");
+            MeshObject("Grid", AuditTestAssets.Grid12k, new Vector3(0f, 1.7f, 15f), AuditTestAssets.Plain);
+            EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene());
+            var set = ViewpointSet.Load(new[] { path });
+            set.AddManual(new Vector3(0f, 1.7f, 10f), 0f);
+            set.zone.Add(new ZoneRect { center = new Vector3(0f, 0f, 0f), size = new Vector2(4f, 4f), height = 3f });
+            set.placement.onlyZone = true;
+            Check(ViewpointEstimator.Estimate(set, set.points, false, null, ViveProBudgets()), "all-outside scene estimates");
+            set.Save();
+            UnityEngine.Object.DestroyImmediate(set);
+            var result = SceneAuditor.RunFullAudit(ViveProBudgets(), false);
+            Check(result != null && result.frame != null && result.frame.points == 0 && result.frame.excludedZone == 1,
+                "with every viewpoint outside the zone the frame keeps the excluded count instead of vanishing");
+            Check(result != null && result.issues.Any(i => i.checkId == "FRAME_OUTSIDE_ZONE") && !result.issues.Any(i => i.checkId == "FRAME_NO_VIEWPOINTS"),
+                "all-outside reports FRAME_OUTSIDE_ZONE, not the no-viewpoints issue");
         }
 
         // ---- helpers ----

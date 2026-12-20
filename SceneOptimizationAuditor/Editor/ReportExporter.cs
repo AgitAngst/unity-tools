@@ -42,6 +42,9 @@ namespace UnityTools.SceneOptimization
             public string trisViewpoint = "";
             public int drawCalls;
             public string drawCallsViewpoint = "";
+            // Viewpoints left out of these maxima for being outside the active zone (fixes F9).
+            public int excludedZone;
+            public bool reusedEstimate;
         }
 
         [Serializable]
@@ -108,6 +111,8 @@ namespace UnityTools.SceneOptimization
             public float maxTransparentPercent;
             public bool overBudget;
             public bool outsideZone;
+            // This viewpoint was covered by a partial (selected-only) estimate (fixes F6).
+            public bool partial;
             // Diagnostics of the worst direction; the object stays empty and hasDiagnostics false without them.
             public bool hasDiagnostics;
             public DiagnosticsDto diagnostics = new DiagnosticsDto();
@@ -150,6 +155,12 @@ namespace UnityTools.SceneOptimization
             public string fallbackWarning = "";
             public string qualityLevel = "";
             public string scenes = "";
+            // The last partial estimate, when there was one (fixes F6): the global fields above still
+            // describe the last full estimate, these describe the selected-only one.
+            public bool hasPartial;
+            public string partialAt = "";
+            public int partialCount;
+            public bool partialWallsCounted;
             public int trisLimit;
             public int drawCallLimit;
             public int transparentLimitPercent;
@@ -326,7 +337,8 @@ namespace UnityTools.SceneOptimization
                 hasFrame = result.frame != null,
                 frame = result.frame != null
                     ? new FrameDto { viewpoints = result.frame.points, tris = result.frame.tris, trisViewpoint = result.frame.trisPoint,
-                                     drawCalls = result.frame.drawCalls, drawCallsViewpoint = result.frame.drawCallsPoint }
+                                     drawCalls = result.frame.drawCalls, drawCallsViewpoint = result.frame.drawCallsPoint,
+                                     excludedZone = result.frame.excludedZone, reusedEstimate = result.frame.reused }
                     : new FrameDto(),
                 hasProfilerSnapshot = snapshot != null,
                 profilerSnapshot = snapshot ?? new ProfilerSnapshot(),
@@ -382,7 +394,56 @@ namespace UnityTools.SceneOptimization
                     gainApprox = issue.gainApprox
                 };
             }
-            return JsonUtility.ToJson(report, true);
+            var json = JsonUtility.ToJson(report, true);
+            // Diagnostics/previous blocks of points without them are removed from the text entirely
+            // (fixes F6): absent fields, not zero-filled ones. The has* flags stay.
+            json = StripAbsent(json, "diagnostics", "hasDiagnostics");
+            json = StripAbsent(json, "previous", "hasPrevious");
+            return json;
+        }
+
+        // Removes every `"field": { ... },` block whose preceding `"flag": false` says there is no data.
+        // The blocks are flat (numbers/bools only), so the next closing brace ends the block.
+        static string StripAbsent(string json, string field, string flag)
+        {
+            var needle = "\"" + field + "\": {";
+            var flagNeedle = "\"" + flag + "\": false";
+            int pos = 0;
+            while (true)
+            {
+                int start = json.IndexOf(needle, pos, StringComparison.Ordinal);
+                if (start < 0) return json;
+                int close = json.IndexOf('}', start);
+                if (close < 0) return json;
+                int lookFrom = Math.Max(0, start - 240);
+                bool absent = json.IndexOf(flagNeedle, lookFrom, start - lookFrom, StringComparison.Ordinal) >= 0;
+                if (!absent)
+                {
+                    pos = close + 1;
+                    continue;
+                }
+                int lineStart = json.LastIndexOf('\n', start) + 1;
+                int end = close + 1;
+                bool hadComma = end < json.Length && json[end] == ',';
+                if (hadComma) end++;
+                if (end < json.Length && json[end] == '\n') end++;
+                if (end < json.Length && json[end] == '\r') end++;
+                if (!hadComma)
+                {
+                    // The block was the last property: the comma after the preceding flag line must go too,
+                    // or the JSON ends in a trailing comma.
+                    int comma = lineStart - 1;
+                    while (comma > 0 && (json[comma] == '\n' || json[comma] == '\r')) comma--;
+                    if (comma > 0 && json[comma] == ',')
+                    {
+                        json = json.Substring(0, comma) + json.Substring(comma + 1, lineStart - comma - 1) + json.Substring(end);
+                        pos = comma;
+                        continue;
+                    }
+                }
+                json = json.Substring(0, lineStart) + json.Substring(end);
+                pos = lineStart;
+            }
         }
 
         static string ScopeName(ScopeKind kind)
@@ -412,6 +473,10 @@ namespace UnityTools.SceneOptimization
                     : "",
                 qualityLevel = set.estimateQuality,
                 scenes = set.estimateScenes,
+                hasPartial = set.partialAt.Length > 0 && set.partialIds.Count > 0,
+                partialAt = set.partialAt,
+                partialCount = set.partialIds.Count,
+                partialWallsCounted = set.partialWalls,
                 trisLimit = b.sceneTrisWarning,
                 drawCallLimit = b.drawCallsWarning,
                 transparentLimitPercent = b.transparentWarningPercent,
@@ -423,7 +488,7 @@ namespace UnityTools.SceneOptimization
                     y = p.position.y,
                     z = p.position.z,
                     worstYaw = p.Worst.yaw,
-                    worstPitch = p.Worst.pitch,
+                    worstPitch = Viewpoint.NormalizePitch(p.Worst.pitch),
                     tris = p.Worst.tris,
                     drawCalls = p.Worst.drawCalls,
                     transparentPercent = p.Worst.transparentPercent,
@@ -432,6 +497,7 @@ namespace UnityTools.SceneOptimization
                     maxTransparentPercent = ViewpointEstimator.MaxTransparent(p),
                     overBudget = ViewpointEstimator.LevelOfPoint(p, b) != null,
                     outsideZone = set.OutsideZone(p),
+                    partial = set.partialIds.Contains(p.id),
                     hasDiagnostics = p.HasDiagnostics,
                     diagnostics = p.HasDiagnostics ? new DiagnosticsDto
                     {
@@ -447,7 +513,7 @@ namespace UnityTools.SceneOptimization
                     previous = p.hasPrev ? new PreviousDto
                     {
                         yaw = p.prevYaw,
-                        pitch = p.prevPitch,
+                        pitch = Viewpoint.NormalizePitch(p.prevPitch),
                         tris = p.prevTris,
                         drawCalls = p.prevDrawCalls,
                         transparentPercent = p.prevTransparentPercent

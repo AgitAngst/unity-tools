@@ -163,8 +163,8 @@ namespace AuditTestsEditor
             TourMath.Place(root, head, target, 180f);
             Check((head.position - target).magnitude < 0.001f, "rig: the head 0.3 m off the root stands at the viewpoint (" + (head.position - target).magnitude.ToString("F4") + " m)");
             Check(Mathf.Abs(Mathf.DeltaAngle(head.eulerAngles.y, 180f)) < 0.05f, "rig: the head turned 20° by tracking faces 180° (" + head.eulerAngles.y.ToString("F2") + ")");
-            Check(Mathf.Abs(Mathf.DeltaAngle(head.localEulerAngles.x, 10f)) < 0.05f && Mathf.Abs(root.eulerAngles.x) < 0.01f && Mathf.Abs(root.eulerAngles.z) < 0.01f,
-                "rig: the root turns around the vertical only, the head keeps its pitch");
+            Check(Mathf.Abs(Mathf.DeltaAngle(head.eulerAngles.x, 0f)) < 0.05f && Mathf.Abs(root.eulerAngles.x) < 0.01f && Mathf.Abs(root.eulerAngles.z) < 0.01f,
+                "rig: the root turns around the vertical only, and the head is levelled to the measured direction (pitch 0, fixes F2)");
             TourMath.Place(root, head, new Vector3(-3f, 1.7f, 4f), 90f);
             Check((head.position - new Vector3(-3f, 1.7f, 4f)).magnitude < 0.001f && Mathf.Abs(Mathf.DeltaAngle(head.eulerAngles.y, 90f)) < 0.05f, "rig: the next viewpoint from there");
             UnityEngine.Object.DestroyImmediate(root.gameObject);

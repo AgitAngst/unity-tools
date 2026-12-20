@@ -9,6 +9,7 @@ namespace UnityTools.SceneOptimization
             {
                 "DC_BUDGET", "Draw call budget exceeded", "Превышен бюджет draw calls",
                 "FRAME_NO_VIEWPOINTS", "Frame budget not estimated", "Бюджет кадра не оценён",
+                "FRAME_OUTSIDE_ZONE", "Viewpoints outside the player zone", "Точки вне зоны игрока",
                 "DC_SHADOW_CASTERS", "Shadow casters", "Объекты с тенями",
                 "DC_MANY_MATERIALS", "Too many materials on a renderer", "Слишком много материалов на рендерере",
                 "DC_MULTI_MATERIAL", "Several materials on a renderer", "Несколько материалов на рендерере",
@@ -143,6 +144,10 @@ namespace UnityTools.SceneOptimization
                 "Нет точек обзора: треугольники и draw calls в кадре не оценены. Вся сцена без отсечения и батчинга: {0} треугольников, {1} draw calls.");
             Add("FRAME_NO_VIEWPOINTS.fix", "Place viewpoints on the Viewpoints tab: every run then estimates them and compares the worst one with the budgets per frame.",
                 "Расставьте точки на вкладке «Точки обзора»: каждый прогон оценит их и сравнит худшую с бюджетом кадра.");
+            Add("FRAME_OUTSIDE_ZONE", "Every estimated viewpoint ({0}) is outside the active player zone: triangles and draw calls per frame are not estimated.",
+                "Все оценённые точки ({0}) — вне активной зоны игрока: треугольники и draw calls в кадре не оценены.");
+            Add("FRAME_OUTSIDE_ZONE.fix", "Move a viewpoint into the player zone, or extend the zone, so the frame budget has a viewpoint to measure.",
+                "Поставьте точку в зону игрока или расширьте зону, чтобы у бюджета кадра была точка для замера.");
             Add("DC_SHADOW_CASTERS", "{0} renderers cast shadows; each is drawn again in {1} shadow passes.", "{0} рендереров отбрасывают тени; каждый рисуется ещё в {1} проходах теней.");
             Add("DC_SHADOW_CASTERS.fix", "Turn Cast Shadows off on small and distant objects.", "Выключите Cast Shadows у мелких и дальних объектов.");
             Add("DC_MANY_MATERIALS", "{0} materials on one renderer: each is a separate draw call.", "{0} материалов на одном рендерере: каждый — отдельный draw call.");

@@ -104,6 +104,19 @@ namespace UnityTools.SceneOptimization
         {
             directions.Clear();
             worst = -1;
+            // A cleared estimate has nothing to compare with: the previous snapshot goes with it (3.1.0 fixes).
+            hasPrev = false;
+            prevYaw = 0f;
+            prevPitch = 0f;
+            prevTris = 0;
+            prevDrawCalls = 0;
+            prevTransparentPercent = 0f;
+        }
+
+        // Tilt as signed degrees in (-180, 180]: looking up 10 degrees is -10, not 350 (3.1.0 fixes).
+        public static float NormalizePitch(float pitch)
+        {
+            return Mathf.DeltaAngle(0f, pitch);
         }
     }
 
@@ -194,6 +207,11 @@ namespace UnityTools.SceneOptimization
         public bool estimateFallback;
         public string estimateQuality = "";
         public string estimateScenes = "";
+        // Run-wide directions override the estimate was made with (-1: per-viewpoint modes), and the scene
+        // files' last-write stamps at estimate time, so a saved scene edit makes the stored estimate stale
+        // even though the scene is no longer dirty (fixes F3).
+        public int estimateRunMode = -1;
+        public string estimateScenesStamp = "";
         // The "Account for walls" toggle as the user left it: the single walls mode for table, Heavy, audit,
         // history and report (3.1.0). estimateWalls above is what the stored estimate was actually made with.
         public bool walls;
@@ -205,6 +223,23 @@ namespace UnityTools.SceneOptimization
         public List<string> partialIds = new List<string>();
         public bool partialWalls;
         public bool partialFallback;
+        public int partialRunMode = -1;
+
+        // "path=ticks;..." over the scene files as they are now, for the provenance stamp above.
+        public static string ScenesStamp(string[] scenePaths)
+        {
+            if (scenePaths == null) return "";
+            var parts = new List<string>();
+            foreach (var path in scenePaths)
+            {
+                string p = string.IsNullOrEmpty(path) ? "untitled" : path.Replace('\\', '/');
+                long ticks = 0;
+                try { if (File.Exists(p)) ticks = File.GetLastWriteTimeUtc(p).Ticks; } catch (Exception) { }
+                parts.Add(p + "=" + ticks.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+            parts.Sort(StringComparer.Ordinal);
+            return string.Join(";", parts.ToArray());
+        }
         // Last tour in Play Mode (ViewpointTour).
         public TourMeasure tour = new TourMeasure();
         // The point and the radius of "Shadows" on the Lighting tab (2.6.0).
@@ -340,7 +375,7 @@ namespace UnityTools.SceneOptimization
                 position = position,
                 hasYaw = true,
                 yaw = yaw,
-                pitch = pitch
+                pitch = Viewpoint.NormalizePitch(pitch)
             };
             points.Add(point);
             return point;
@@ -439,6 +474,10 @@ namespace UnityTools.SceneOptimization
             public readonly List<string> teleportNames = new List<string>();
             public readonly List<Component> teleportAreaComponents = new List<Component>();
             public readonly List<Camera> sceneCameras = new List<Camera>();
+            // Downward-ray results by 0.5 m cell, filled once per cell while the panel is open (F10):
+            // preview counts then reuse them instead of raycasting the whole level per slider move.
+            public readonly Dictionary<long, Vector3?> rayCache = new Dictionary<long, Vector3?>();
+            public readonly Dictionary<long, Vector3?> areaCache = new Dictionary<long, Vector3?>();
 
             public bool HasTeleports { get { return teleportPoints + teleportAreas > 0; } }
         }
@@ -504,7 +543,7 @@ namespace UnityTools.SceneOptimization
                     var p = Auto(ViewpointKind.Camera, camera.transform.position, camera.name);
                     p.hasYaw = true;
                     p.yaw = camera.transform.eulerAngles.y;
-                    p.pitch = camera.transform.eulerAngles.x;
+                    p.pitch = Viewpoint.NormalizePitch(camera.transform.eulerAngles.x);
                     fixedPoints.Add(p);
                 }
             if (zone != null) fixedPoints.RemoveAll(p => !InZone(p.position, zone));
@@ -517,17 +556,17 @@ namespace UnityTools.SceneOptimization
                 if (settings.navMesh && survey.navMesh) grid.AddRange(NavMeshGrid(step, settings.eyeHeight, survey.triVertices, survey.triIndices));
                 if (settings.teleports)
                     foreach (var c in survey.teleportAreaComponents.Count > 0 ? survey.teleportAreaComponents : Components(TeleportAreaType))
-                        grid.AddRange(preview ? AreaPreview(c, step, settings.eyeHeight) : AreaGrid(c, step, settings.eyeHeight));
+                        grid.AddRange(preview ? AreaPreview(survey, c, step, settings.eyeHeight) : AreaGrid(c, step, settings.eyeHeight));
                 if (rays && zone != null)
                 {
-                    if (preview) foreach (var r in zone) grid.AddRange(BoundsPreview(r.Bounds, step, settings.eyeHeight));
+                    if (preview) foreach (var r in zone) grid.AddRange(BoundsPreview(survey, r.Bounds, step, settings.eyeHeight, "", r.center.y));
                     else foreach (var r in zone) grid.AddRange(ZoneRayGrid(r, step, settings.eyeHeight));
                 }
                 else if (rays)
                 {
                     if (preview)
                     {
-                        if (survey.hasRendererBounds) grid.AddRange(BoundsPreview(survey.rendererBounds, step, settings.eyeHeight));
+                        if (survey.hasRendererBounds) grid.AddRange(BoundsPreview(survey, survey.rendererBounds, step, settings.eyeHeight));
                     }
                     else grid.AddRange(RayGrid(step, settings.eyeHeight));
                 }
@@ -630,20 +669,98 @@ namespace UnityTools.SceneOptimization
                 }
         }
 
-        // Preview grids without raycasts (3.1.0): grid nodes over the cached bounds, positions approximate —
-        // only the count matters until the user applies.
-        static IEnumerable<Viewpoint> AreaPreview(Component area, float step, float eye)
+        // Preview grids from raycast results cached per 0.5 m cell in the survey (F10): each cell is raycast
+        // once per panel session instead of the whole level on every slider move, and flat floors count
+        // exactly like the real placement on the same step.
+        static long CellKey(float x, float z)
+        {
+            return ((long)Mathf.RoundToInt(x * 2f) << 32) | (uint)Mathf.RoundToInt(z * 2f);
+        }
+
+        static bool RayHitCached(Survey survey, float x, float z, Bounds b, float minY, out Vector3 point)
+        {
+            point = Vector3.zero;
+            bool ok = false;
+            Vector3 hitPoint;
+            if (survey == null)
+            {
+                ok = RayDown(new Vector3(x, b.max.y + 1f, z), b, out hitPoint);
+            }
+            else
+            {
+                var key = CellKey(x, z);
+                Vector3? cached;
+                if (!survey.rayCache.TryGetValue(key, out cached))
+                {
+                    Vector3 hp;
+                    bool found = RayDown(new Vector3(Mathf.Round(x * 2f) / 2f, b.max.y + 1f, Mathf.Round(z * 2f) / 2f), b, out hp);
+                    cached = found ? (Vector3?)hp : null;
+                    survey.rayCache[key] = cached;
+                }
+                ok = cached.HasValue;
+                hitPoint = ok ? cached.Value : Vector3.zero;
+            }
+            if (!ok || hitPoint.y < minY - 0.01f) return false;
+            point = hitPoint;
+            return true;
+        }
+
+        static bool RayDown(Vector3 origin, Bounds b, out Vector3 point)
+        {
+            point = Vector3.zero;
+            RaycastHit hit;
+            if (!Physics.Raycast(origin, Vector3.down, out hit, b.size.y + 2f, ~0, QueryTriggerInteraction.Ignore)) return false;
+            float minUp = Mathf.Cos(VRBudgets.RayMaxSlope * Mathf.Deg2Rad);
+            if (hit.normal.y < minUp) return false;
+            point = hit.point;
+            return true;
+        }
+
+        static IEnumerable<Viewpoint> AreaPreview(Survey survey, Component area, float step, float eye)
         {
             var collider = area.GetComponent<Collider>();
             if (collider == null) yield break;
-            foreach (var p in BoundsPreview(collider.bounds, step, eye, area.name)) yield return p;
+            var b = collider.bounds;
+            for (int gx = Mathf.CeilToInt(b.min.x / step); gx <= Mathf.FloorToInt(b.max.x / step); gx++)
+                for (int gz = Mathf.CeilToInt(b.min.z / step); gz <= Mathf.FloorToInt(b.max.z / step); gz++)
+                {
+                    float x = gx * step, z = gz * step;
+                    Vector3 hitPoint;
+                    bool ok;
+                    if (survey == null)
+                    {
+                        RaycastHit hit;
+                        var ray = new Ray(new Vector3(x, b.max.y + 1f, z), Vector3.down);
+                        ok = collider.Raycast(ray, out hit, b.size.y + 2f);
+                        hitPoint = ok ? hit.point : Vector3.zero;
+                    }
+                    else
+                    {
+                        var key = CellKey(x, z);
+                        Vector3? cached;
+                        if (!survey.areaCache.TryGetValue(key, out cached))
+                        {
+                            RaycastHit hit;
+                            var ray = new Ray(new Vector3(Mathf.Round(x * 2f) / 2f, b.max.y + 1f, Mathf.Round(z * 2f) / 2f), Vector3.down);
+                            cached = collider.Raycast(ray, out hit, b.size.y + 2f) ? (Vector3?)hit.point : null;
+                            survey.areaCache[key] = cached;
+                        }
+                        ok = cached.HasValue;
+                        hitPoint = ok ? cached.Value : Vector3.zero;
+                    }
+                    if (ok) yield return Auto(ViewpointKind.Teleport, hitPoint + Vector3.up * eye, area.name);
+                }
         }
 
-        static IEnumerable<Viewpoint> BoundsPreview(Bounds b, float step, float eye, string name = "")
+        static IEnumerable<Viewpoint> BoundsPreview(Survey survey, Bounds b, float step, float eye, string name = "", float minY = float.NegativeInfinity)
         {
             for (int gx = Mathf.CeilToInt(b.min.x / step); gx <= Mathf.FloorToInt(b.max.x / step); gx++)
                 for (int gz = Mathf.CeilToInt(b.min.z / step); gz <= Mathf.FloorToInt(b.max.z / step); gz++)
-                    yield return Auto(ViewpointKind.Ray, new Vector3(gx * step, b.min.y + eye, gz * step), name);
+                {
+                    Vector3 hitPoint;
+                    if (RayHitCached(survey, gx * step, gz * step, b, minY, out hitPoint))
+                        yield return Auto(ViewpointKind.Ray, hitPoint + Vector3.up * eye, name);
+                }
         }
 
         public static bool InZone(Vector3 point, List<ZoneRect> zone)
