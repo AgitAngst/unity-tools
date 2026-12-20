@@ -333,6 +333,15 @@ namespace UnityTools.SceneOptimization
             if (excludedZone > 0) parts.Add(Strings.Format("ui.vp.zoneExcluded", excludedZone));
             var prevMaxima = ViewpointEstimator.PrevMaximaOf(eligible);
             if (prevMaxima.has) parts.Add(Strings.Format("ui.vp.prev.max", FormatNumber(prevMaxima.drawCalls), FormatNumber(prevMaxima.tris)));
+            // Signed deltas of the set maxima over the same comparable subset (eligible points with a kept
+            // previous snapshot); without such points nothing is shown — no false zero (4.5 remainder).
+            var maximaDelta = ViewpointEstimator.SetMaximaDelta(eligible);
+            if (maximaDelta.has)
+            {
+                string transp = (maximaDelta.deltaTransparent >= 0 ? "+" : "−") + FormatNumber(Math.Abs(Math.Round(maximaDelta.deltaTransparent, 1)));
+                parts.Add(Strings.Format("ui.vp.prev.maxDelta",
+                    Signed(maximaDelta.deltaDrawCalls), Signed(maximaDelta.deltaTris), transp));
+            }
             if (set.partialAt.Length > 0 && set.partialIds.Count > 0)
                 parts.Add(Strings.Format("ui.vp.partial", set.partialIds.Count, set.points.Count));
             if (set.HasEstimate && set.estimateFallback) parts.Add(Strings.Get("ui.vp.camera.fallback"));

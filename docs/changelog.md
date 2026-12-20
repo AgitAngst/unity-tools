@@ -81,7 +81,9 @@ component of the version shown in the window) is the repository commit count at 
   obvious remedies (add LOD, earlier LOD, stop casting shadows, make transparent opaque or smaller) by
   their approximate (≈) saving in triangles and draw calls. Clicking a row selects its objects.
 - Re-estimating keeps the previous estimate's per-viewpoint worst values; the tab shows the
-  before → now delta for the selected viewpoint and says when no previous estimate exists.
+  before → now delta for the selected viewpoint and signed set-maxima deltas (draw calls, triangles and
+  transparent share, over the same comparable in-zone viewpoints on both sides; nothing is shown without
+  a comparable previous snapshot), and says when no previous estimate exists.
 - The JSON report's `viewpoints` block carries the estimate provenance and, when diagnostics exist,
   per-viewpoint counted/excluded totals by reason for the worst direction plus the previous-estimate
   delta. Without diagnostics the fields are absent from the JSON text (only the `hasDiagnostics` /

@@ -76,6 +76,12 @@ namespace UnityTools.SceneOptimization
         public long prevTris;
         public int prevDrawCalls;
         public float prevTransparentPercent;
+        // Per-metric maxima over all previous directions (per-metric, not the worst direction's values),
+        // so set-maxima deltas compare like with like. Zero in files from before this field: the worst
+        // direction's values above are the fallback then.
+        public long prevMaxTris;
+        public int prevMaxDrawCalls;
+        public float prevMaxTransparentPercent;
 
         // Diagnostics counters were recorded for the directions (3.1.0): estimated with the current tool.
         public bool HasDiagnostics { get { return Estimated && directions.Any(d => d.hasDiag); } }
@@ -111,6 +117,9 @@ namespace UnityTools.SceneOptimization
             prevTris = 0;
             prevDrawCalls = 0;
             prevTransparentPercent = 0f;
+            prevMaxTris = 0;
+            prevMaxDrawCalls = 0;
+            prevMaxTransparentPercent = 0f;
         }
 
         // Tilt as signed degrees in (-180, 180]: looking up 10 degrees is -10, not 350 (3.1.0 fixes).

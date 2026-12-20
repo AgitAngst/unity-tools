@@ -402,12 +402,12 @@ namespace UnityTools.SceneOptimization
             return json;
         }
 
-        // Removes every `"field": { ... },` block whose preceding `"flag": false` says there is no data.
-        // The blocks are flat (numbers/bools only), so the next closing brace ends the block.
+        // Removes every `"field": { ... },` block whose own object's `"flag"` is false. The flag is the
+        // nearest preceding `"flag":` property of this object (field order is fixed by the DTO), searched
+        // without any distance heuristic; the blocks are flat, so the next closing brace ends the block.
         static string StripAbsent(string json, string field, string flag)
         {
             var needle = "\"" + field + "\": {";
-            var flagNeedle = "\"" + flag + "\": false";
             int pos = 0;
             while (true)
             {
@@ -415,9 +415,7 @@ namespace UnityTools.SceneOptimization
                 if (start < 0) return json;
                 int close = json.IndexOf('}', start);
                 if (close < 0) return json;
-                int lookFrom = Math.Max(0, start - 240);
-                bool absent = json.IndexOf(flagNeedle, lookFrom, start - lookFrom, StringComparison.Ordinal) >= 0;
-                if (!absent)
+                if (!FlagIsFalseBefore(json, flag, start))
                 {
                     pos = close + 1;
                     continue;
@@ -444,6 +442,30 @@ namespace UnityTools.SceneOptimization
                 json = json.Substring(0, lineStart) + json.Substring(end);
                 pos = lineStart;
             }
+        }
+
+        // The value of the nearest `"flag": true|false` before `before`, requiring the quote to start a
+        // property (preceded by whitespace, '{' or ',' — not by a backslash escape inside a string).
+        static bool FlagIsFalseBefore(string json, string flag, int before)
+        {
+            var needle = "\"" + flag + "\"";
+            int idx = before > 0 ? json.LastIndexOf(needle, before - 1, StringComparison.Ordinal) : -1;
+            while (idx >= 0)
+            {
+                char prev = idx > 0 ? json[idx - 1] : '{';
+                if (prev == ' ' || prev == '\t' || prev == '\r' || prev == '\n' || prev == '{' || prev == ',')
+                {
+                    int i = idx + needle.Length;
+                    while (i < json.Length && (json[i] == ' ' || json[i] == '\t')) i++;
+                    if (i >= json.Length || json[i] != ':') return false;
+                    i++;
+                    while (i < json.Length && (json[i] == ' ' || json[i] == '\t')) i++;
+                    if (i + 5 <= json.Length && json.Substring(i, 5) == "false") return true;
+                    return i + 4 <= json.Length && json.Substring(i, 4) == "true" ? false : false;
+                }
+                idx = idx > 0 ? json.LastIndexOf(needle, idx - 1, StringComparison.Ordinal) : -1;
+            }
+            return false;
         }
 
         static string ScopeName(ScopeKind kind)

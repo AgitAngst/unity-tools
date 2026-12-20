@@ -76,6 +76,23 @@ namespace UnityTools.SceneOptimization
         public float transparentPercent;
     }
 
+    // Signed change of the set maxima between the previous and current estimates, over one comparable
+    // subset of viewpoints (fixes the 4.5 remainder): only points that kept a previous snapshot count,
+    // on both sides, so the delta never compares different points or shows a false zero.
+    public sealed class MaximaDelta
+    {
+        public bool has;
+        public long prevTris;
+        public long nowTris;
+        public long deltaTris;
+        public int prevDrawCalls;
+        public int nowDrawCalls;
+        public int deltaDrawCalls;
+        public float prevTransparent;
+        public float nowTransparent;
+        public float deltaTransparent;
+    }
+
     // One ranked culprit across all viewpoints (3.1.0): a source, how many viewpoints and copies, its total
     // contribution and the approximate saving of the obvious remedy.
     public sealed class CulpritEntry
@@ -281,6 +298,10 @@ namespace UnityTools.SceneOptimization
                         point.prevTris = prev.tris;
                         point.prevDrawCalls = prev.drawCalls;
                         point.prevTransparentPercent = prev.transparentPercent;
+                        // Per-metric maxima over the outgoing directions, captured before they are replaced.
+                        point.prevMaxTris = MaxTris(point);
+                        point.prevMaxDrawCalls = MaxDrawCalls(point);
+                        point.prevMaxTransparentPercent = MaxTransparent(point);
                     }
                     else
                     {
@@ -288,6 +309,9 @@ namespace UnityTools.SceneOptimization
                         point.prevTris = 0;
                         point.prevDrawCalls = 0;
                         point.prevTransparentPercent = 0f;
+                        point.prevMaxTris = 0;
+                        point.prevMaxDrawCalls = 0;
+                        point.prevMaxTransparentPercent = 0f;
                     }
                 }
                 point.directions = pair.Value;
@@ -445,11 +469,39 @@ namespace UnityTools.SceneOptimization
             {
                 if (p == null || !p.hasPrev) continue;
                 maxima.has = true;
-                maxima.tris = Math.Max(maxima.tris, p.prevTris);
-                maxima.drawCalls = Math.Max(maxima.drawCalls, p.prevDrawCalls);
-                maxima.transparentPercent = Math.Max(maxima.transparentPercent, p.prevTransparentPercent);
+                maxima.tris = Math.Max(maxima.tris, p.prevMaxTris > 0 ? p.prevMaxTris : p.prevTris);
+                maxima.drawCalls = Math.Max(maxima.drawCalls, p.prevMaxDrawCalls > 0 ? p.prevMaxDrawCalls : p.prevDrawCalls);
+                maxima.transparentPercent = Math.Max(maxima.transparentPercent, p.prevMaxTransparentPercent > 0 ? p.prevMaxTransparentPercent : p.prevTransparentPercent);
             }
             return maxima;
+        }
+
+        // Set-maxima delta over the comparable subset: viewpoints with a kept previous snapshot (same
+        // estimate model, inside the caller's zone filter). No comparable point — has=false, no zeros.
+        public static MaximaDelta SetMaximaDelta(IEnumerable<Viewpoint> points)
+        {
+            var delta = new MaximaDelta();
+            if (points == null) return delta;
+            foreach (var p in points)
+            {
+                if (p == null || !p.hasPrev || !p.Estimated) continue;
+                delta.has = true;
+                // Previous side: per-metric maxima over the previous directions (fallback: the previous
+                // worst direction's values in files from before prevMax* existed).
+                delta.prevTris = Math.Max(delta.prevTris, p.prevMaxTris > 0 ? p.prevMaxTris : p.prevTris);
+                delta.nowTris = Math.Max(delta.nowTris, MaxTris(p));
+                delta.prevDrawCalls = Math.Max(delta.prevDrawCalls, p.prevMaxDrawCalls > 0 ? p.prevMaxDrawCalls : p.prevDrawCalls);
+                delta.nowDrawCalls = Math.Max(delta.nowDrawCalls, MaxDrawCalls(p));
+                delta.prevTransparent = Math.Max(delta.prevTransparent, p.prevMaxTransparentPercent > 0 ? p.prevMaxTransparentPercent : p.prevTransparentPercent);
+                delta.nowTransparent = Math.Max(delta.nowTransparent, MaxTransparent(p));
+            }
+            if (delta.has)
+            {
+                delta.deltaTris = delta.nowTris - delta.prevTris;
+                delta.deltaDrawCalls = delta.nowDrawCalls - delta.prevDrawCalls;
+                delta.deltaTransparent = delta.nowTransparent - delta.prevTransparent;
+            }
+            return delta;
         }
 
         // Directions of a viewpoint: every 45 degrees, plus its own one for manual viewpoints and cameras.

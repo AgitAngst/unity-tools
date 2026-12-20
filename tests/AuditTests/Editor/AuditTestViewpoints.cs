@@ -426,6 +426,18 @@ namespace AuditTestsEditor
             var leaders = ViewpointEstimator.Leaders(new[] { a, c2 });
             Check(leaders.byTris == a && leaders.byDrawCalls == c2 && leaders.byTransparent == c2, "load map leaders: tris and draw calls name different viewpoints");
 
+            // Set-maxima delta over the comparable subset only (4.5 remainder): a point without a kept
+            // previous snapshot must not move either side, and no comparable point means no delta at all.
+            var cmpA = new Viewpoint { hasPrev = true, prevTris = 100, prevDrawCalls = 10, prevTransparentPercent = 5f, prevMaxTris = 130, prevMaxDrawCalls = 15, prevMaxTransparentPercent = 9f, directions = new List<ViewDirection> { new ViewDirection { tris = 150, drawCalls = 12, transparentPercent = 7.5f } }, worst = 0 };
+            var cmpB = new Viewpoint { hasPrev = true, prevTris = 50, prevDrawCalls = 40, prevTransparentPercent = 20f, prevMaxTris = 60, prevMaxDrawCalls = 44, prevMaxTransparentPercent = 25f, directions = new List<ViewDirection> { new ViewDirection { tris = 40, drawCalls = 35, transparentPercent = 18f } }, worst = 0 };
+            var cmpC = new Viewpoint { directions = new List<ViewDirection> { new ViewDirection { tris = 9999, drawCalls = 9999, transparentPercent = 99f } }, worst = 0 };
+            var delta = ViewpointEstimator.SetMaximaDelta(new[] { cmpA, cmpB, cmpC });
+            Check(delta.has && delta.prevTris == 130 && delta.nowTris == 150 && delta.deltaTris == 20 &&
+                  delta.prevDrawCalls == 44 && delta.nowDrawCalls == 35 && delta.deltaDrawCalls == -9 &&
+                  Mathf.Abs(delta.prevTransparent - 25f) < 0.01f && Mathf.Abs(delta.nowTransparent - 18f) < 0.01f && Mathf.Abs(delta.deltaTransparent + 7f) < 0.01f,
+                "set maxima delta compares per-metric previous maxima over the same comparable points (dc/tris/transparent signed)");
+            Check(!ViewpointEstimator.SetMaximaDelta(new[] { cmpC }).has, "no comparable previous snapshot: no maxima delta, no false zero");
+
             Check(TourMath.DroppedFromReadings(new[] { 104, 105, 107 }, true) == 3, "cumulative dropped counter: 104 to 107 over the direction is 3");
             Check(TourMath.DroppedFromReadings(new[] { 1, 2, 0 }, false) == 3, "per-frame dropped values sum");
             Check(!TourMath.DroppedVerified, "dropped frames stay unverified until a headset check");
@@ -473,6 +485,7 @@ namespace AuditTestsEditor
             Clean31();
             Report31();
             AllOutside31();
+            Mixed31();
         }
 
         static void OldFile31()
@@ -636,6 +649,9 @@ namespace AuditTestsEditor
                 "re-estimating under the same model keeps the previous worst values; the delta is the added grid");
             var prevMaxima = ViewpointEstimator.PrevMaximaOf(set.points);
             Check(prevMaxima.has && prevMaxima.tris == beforeSecond, "set previous maxima come from the kept snapshots");
+            var setDelta = ViewpointEstimator.SetMaximaDelta(set.points);
+            Check(setDelta.has && setDelta.deltaTris == 12000 && setDelta.prevTris == beforeSecond && setDelta.nowTris == beforeSecond + 12000,
+                "set maxima delta after adding a grid is the added grid's triangles over the comparable point");
             p1.ClearEstimate();
             Check(!p1.hasPrev, "clearing an estimate also clears its comparison snapshot");
             ViewpointEstimator.Estimate(set, new List<Viewpoint> { p1 }, true, null, ViveProBudgets());
@@ -851,6 +867,44 @@ namespace AuditTestsEditor
                 "with every viewpoint outside the zone the frame keeps the excluded count instead of vanishing");
             Check(result != null && result.issues.Any(i => i.checkId == "FRAME_OUTSIDE_ZONE") && !result.issues.Any(i => i.checkId == "FRAME_NO_VIEWPOINTS"),
                 "all-outside reports FRAME_OUTSIDE_ZONE, not the no-viewpoints issue");
+        }
+
+        static int CountOccurrences(string text, string needle)
+        {
+            int n = 0, i = 0;
+            while ((i = text.IndexOf(needle, i, StringComparison.Ordinal)) >= 0) { n++; i += needle.Length; }
+            return n;
+        }
+
+        static void Mixed31()
+        {
+            NewScene("Viewpoints31-Mixed");
+            Box("Seen", new Vector3(0f, 1.7f, 5f), Vector3.one, AuditTestAssets.Plain, false);
+            EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene());
+            var set = ViewpointSet.Load(new[] { EditorSceneManager.GetActiveScene().path });
+            var real = set.AddManual(new Vector3(0f, 1.7f, 0f), 0f);
+            Check(ViewpointEstimator.Estimate(set, set.points, false, null, ViveProBudgets()), "mixed scene estimates the real point");
+            // Points before and after the estimated one carry hand-set directions without diagnostics (old-file style).
+            var before = set.AddManual(new Vector3(1f, 1.7f, 0f), 0f);
+            before.directions = new List<ViewDirection> { new ViewDirection { yaw = 0f, tris = 5, drawCalls = 1 } };
+            before.worst = 0;
+            set.points.Remove(before);
+            set.points.Insert(0, before);
+            var after = set.AddManual(new Vector3(-1f, 1.7f, 0f), 0f);
+            after.directions = new List<ViewDirection> { new ViewDirection { yaw = 90f, tris = 7, drawCalls = 2 } };
+            after.worst = 0;
+            var audit = SceneAuditor.RunFullAudit(ViveProBudgets(), false);
+            var raw = ReportExporter.ToJson(audit, null, set);
+            int diagBlocks = CountOccurrences(raw, "\"diagnostics\"");
+            int prevBlocks = CountOccurrences(raw, "\"previous\"");
+            log.AppendLine("info: mixed report diagnostics blocks=" + diagBlocks + ", previous blocks=" + prevBlocks);
+            Check(diagBlocks == 1 && prevBlocks == 0,
+                "mixed points: only the estimated point keeps its diagnostics block, neighbours lose theirs (no 240-char heuristic)");
+            var dto = JsonUtility.FromJson<ReportExporter.ReportDto>(raw);
+            Check(dto.viewpoints.points.Length == 3 && !dto.viewpoints.points[0].hasDiagnostics && dto.viewpoints.points[1].hasDiagnostics && !dto.viewpoints.points[2].hasDiagnostics,
+                "mixed points parse back with per-point diagnostics flags in order");
+            Check(dto.viewpoints.points[1].diagnostics.counted >= 1, "the kept diagnostics block belongs to the estimated point");
+            UnityEngine.Object.DestroyImmediate(set);
         }
 
         // ---- helpers ----
