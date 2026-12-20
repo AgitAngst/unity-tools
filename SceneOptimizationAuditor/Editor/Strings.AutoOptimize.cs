@@ -83,6 +83,7 @@ namespace UnityTools.SceneOptimization
             Add("ui.auto.skip.nothing", "condition does not hold", "условие не выполнено");
             Add("ui.auto.panel.title", "Scene optimization session", "Сессия оптимизации сцены");
             Add("ui.auto.panel.copy", "Copy: {0}", "Копия: {0}");
+            Add("ui.auto.panel.keptOld", "Previous copy kept (not deleted): {0} — {1}", "Предыдущая копия сохранена (не удалена): {0} — {1}");
             Add("ui.auto.panel.failed", "Copy failed: {0} The originals are untouched; the failed copy is not presented as ready.", "Копия не удалась: {0} Оригиналы не тронуты; неудавшаяся копия не выдаётся за готовую.");
             Add("ui.auto.panel.applied", "Applied: {0} of {1} operations", "Применено: {0} из {1} операций");
             Add("ui.auto.panel.beforeAfter", "Maxima before → after: {0} tris → {1} tris · {2} draw calls → {3} draw calls", "Максимумы до → после: {0} tris → {1} tris · {2} draw calls → {3} draw calls");

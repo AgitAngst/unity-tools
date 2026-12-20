@@ -67,9 +67,20 @@ namespace UnityTools.SceneOptimization
             int profile = EditorGUILayout.Popup((int)session.profile, labels, GUILayout.Width(240f));
             if (profile != (int)session.profile)
             {
-                session.profile = (AutoProfile)profile;
-                EditorPrefs.SetInt("UnityTools.SceneAudit.AutoProfile." + PlayerSettings.productGUID, profile);
-                Rebuild();
+                // A profile switch rebuilds the queue but must never silently reset a stale plan:
+                // the old snapshot fingerprint is verified first; on mismatch the user re-runs the
+                // analysis instead (review follow-up 2).
+                if (!AutoOptimizer.CanRebuild(session))
+                {
+                    EditorUtility.DisplayDialog(Strings.Get("ui.auto.title"), Strings.Get("ui.auto.stale"), Strings.Get("ui.fix.ok"));
+                    Repaint();
+                }
+                else
+                {
+                    session.profile = (AutoProfile)profile;
+                    EditorPrefs.SetInt("UnityTools.SceneAudit.AutoProfile." + PlayerSettings.productGUID, profile);
+                    Rebuild();
+                }
             }
             EditorGUILayout.EndHorizontal();
             EditorGUILayout.LabelField(Strings.Get("ui.auto.profile.note"), wrapMini);

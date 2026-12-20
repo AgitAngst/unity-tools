@@ -228,6 +228,9 @@ namespace UnityTools.SceneOptimization
         public bool lightingConfirmed;
         // Preview selection shared with the auditor panel (review P2.5).
         public string selectedOpId = "";
+        // Previous copy folder kept because its contents no longer matched the manifest (UI shows it).
+        public string keptOldCopyPath = "";
+        public string keptOldCopyReason = "";
         // Snapshot of the analysis-time zone/shadows so a profile rebuild keeps the same conditions.
         public readonly List<ZoneRect> zoneRects = new List<ZoneRect>();
         public ShadowZone savedShadows = new ShadowZone();
@@ -330,33 +333,22 @@ namespace UnityTools.SceneOptimization
             var methodName = probe.Substring("bake-available:".Length).Split('.')[2].Split(' ')[0];
             var method = ReflectionUtil.FindStaticMethod(type, methodName, Type.EmptyTypes);
             if (method == null) return 0;
-            var defaults = ReflectionUtil.FindStaticMethod(type, "SetDefaultOcclusionBakeSettings", Type.EmptyTypes);
-            if (defaults != null)
-            {
-                try { defaults.Invoke(null, null); } catch (Exception) { }
-            }
+            // No SetDefaultOcclusionBakeSettings (it rewrites global bake settings) and no sleeping
+            // spin on the main thread: Compute() runs the bake itself; afterwards the data asset it
+            // wrote next to the copy scene (or umbraDataSize) is the evidence. If a background bake
+            // is still running after Compute returns, this reports 0 and the caller stays prep-only
+            // instead of blocking the editor.
             method.Invoke(null, null);
             var running = type.GetProperty("isRunning", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
             var size = type.GetProperty("umbraDataSize", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-            // The bake may start asynchronously: wait for data or for a settled not-running state.
-            var watch = System.Diagnostics.Stopwatch.StartNew();
-            while (watch.Elapsed.TotalSeconds < 120)
-            {
-                long current = UmbraOf(size);
-                if (current > 0) return current;
-                long onDisk = OcclusionDataBytes(folder);
-                if (onDisk > 300) return onDisk;
-                bool isRunning = running != null && (bool)running.GetValue(null, null);
-                if (!isRunning && watch.Elapsed.TotalSeconds > 2)
-                {
-                    // Give a just-started background job a chance to appear before giving up.
-                    System.Threading.Thread.Sleep(500);
-                    if (running != null && !(bool)running.GetValue(null, null)) break;
-                }
-                else System.Threading.Thread.Sleep(100);
-            }
-            long finalSize = UmbraOf(size);
-            return finalSize > 0 ? finalSize : OcclusionDataBytes(folder);
+            long onDisk = OcclusionDataBytes(folder);
+            if (onDisk > 300) return onDisk;
+            long current = UmbraOf(size);
+            if (current > 0) return current;
+            bool stillRunning = running != null && (bool)running.GetValue(null, null);
+            Debug.LogWarning("[SceneAudit] Occlusion Compute returned without data yet (stillRunning=" + stillRunning +
+                             ", umbra=" + current + ", dataAsset=" + onDisk + " bytes); staying preparation-only.");
+            return 0;
         }
 
         // Bytes of OcclusionCullingData assets Compute wrote under the copy folder (0 = none).
@@ -405,10 +397,18 @@ namespace UnityTools.SceneOptimization
                         parts.Add("scene:" + path);
                         parts.Add(HashFile(path));
                     }
+                // Both the file on disk and the current in-memory budgets count: an unsaved edit in
+                // the Budgets tab is stale even though the file did not change, and a file edit made
+                // outside the editor is stale even though the object did not change. The effective
+                // text (file when present, else the serialized object) makes a first equivalent
+                // save — file created with exactly the serialized budgets — NOT stale (7.3 follow-up).
                 string budgetsPath = VRBudgets.FilePath;
-                parts.Add("budgets-file:" + HashFile(budgetsPath));
-                if (!File.Exists(budgetsPath))
-                    parts.Add("budgets-object:" + JsonUtility.ToJson(budgets ?? new VRBudgets(), true));
+                string budgetsObject = JsonUtility.ToJson(budgets ?? new VRBudgets(), true);
+                string budgetsEffective;
+                try { budgetsEffective = File.Exists(budgetsPath) ? File.ReadAllText(budgetsPath) : budgetsObject; }
+                catch (Exception) { budgetsEffective = budgetsObject; }
+                parts.Add("budgets-effective:" + HashText(budgetsEffective));
+                parts.Add("budgets-object:" + HashText(budgetsObject));
                 parts.Add("points:" + HashFile(pointsFile));
                 if (assetPaths != null)
                     foreach (var path in assetPaths.Where(p => !string.IsNullOrEmpty(p)).Distinct(StringComparer.Ordinal).OrderBy(p => p, StringComparer.Ordinal))
@@ -425,6 +425,19 @@ namespace UnityTools.SceneOptimization
         {
             var assets = session != null ? session.ops.SelectMany(o => o.assetPaths) : null;
             return session == null ? "" : ComputeFingerprint(session.budgets, session.originalScenes, session.pointsFile, assets);
+        }
+
+        static string HashText(string text)
+        {
+            using (var sha = SHA256.Create())
+                return Hex(sha.ComputeHash(Encoding.UTF8.GetBytes(text ?? "")));
+        }
+
+        // A profile switch in the preview may only rebuild against the unchanged analysis snapshot:
+        // when the old fingerprint no longer matches, the queue is stale and a new analysis is due.
+        public static bool CanRebuild(AutoOptimizeSession session)
+        {
+            return session != null && !IsStale(session);
         }
 
         static string HashFile(string path)

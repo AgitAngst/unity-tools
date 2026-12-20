@@ -152,6 +152,8 @@ namespace UnityTools.SceneOptimization
             }
             if (session.copyFolder.Length > 0)
                 GUILayout.Label(Strings.Format("ui.auto.panel.copy", session.copyFolder), wrapMini);
+            if (session.keptOldCopyPath.Length > 0)
+                GUILayout.Label(Strings.Format("ui.auto.panel.keptOld", session.keptOldCopyPath, session.keptOldCopyReason), wrapMini);
             if (session.appliedIds.Count > 0)
             {
                 GUILayout.Label(Strings.Format("ui.auto.panel.applied", session.appliedIds.Count, session.ops.Count), wrapMini);
@@ -239,15 +241,17 @@ namespace UnityTools.SceneOptimization
                         return parts.Length == 2 ? parts[1] : k;
                     }));
                     Viewpoint best = null;
-                    long bestScore = -1;
+                    double bestScore = -1;
                     foreach (var p in set.points.Where(p => p.Estimated && !set.OutsideZone(p)))
                     {
                         var diag = ViewpointEstimator.Diagnostics(p, p.worst, budgets, set.walls);
-                        long score = 0;
+                        // Normalized by the user's budgets (shares), never a raw DC-weighted sum.
+                        double score = 0;
                         foreach (var entry in diag.counted)
                             foreach (var go in entry.objects)
                                 if (wanted.Contains(AuditContext.PathOf(go.transform)))
-                                    score += entry.tris + entry.drawCalls * 1000L;
+                                    score += (double)entry.tris / Math.Max(1, budgets.sceneTrisWarning) +
+                                             (double)entry.drawCalls / Math.Max(1, budgets.drawCallsWarning);
                         if (score > bestScore) { bestScore = score; best = p; }
                     }
                     if (best != null && bestScore > 0)

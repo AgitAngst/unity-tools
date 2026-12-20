@@ -53,7 +53,8 @@ component of the version shown in the window) is the repository commit count at 
 - Occlusion spike result (corrected after the 7.3 review): Unity 2019.4 has no Bake-named method, but
   `StaticOcclusionCulling.Compute()` exists and bakes every loaded scene — so it runs only inside the
   copy creation, with exclusively copy scenes loaded (the original setup is saved and restored), and
-  the result is verified (`isRunning` finished, `umbraDataSize > 0` in the copy, originals untouched).
+  the result is verified from the written `OcclusionCullingData` asset in the copy (originals untouched;
+  no global bake-settings changes, no main-thread waiting loops).
   Preparation-only with zero effect remains the fallback when no verified bake path produces data.
 - Lighting (soft→hard shadows, small lightmapped objects to light probes) as its own group behind its
   own confirmation; lightmaps are never baked automatically.

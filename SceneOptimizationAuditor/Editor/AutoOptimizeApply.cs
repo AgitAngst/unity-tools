@@ -72,9 +72,33 @@ namespace UnityTools.SceneOptimization
             return true;
         }
 
+        // Unsaved changes in any scene this session touches (originals or the copy) block rollback
+        // before anything is rebuilt or deleted; state and data stay exactly as they are.
+        public static bool HasDirtyAffectedScene(AutoOptimizeSession session)
+        {
+            foreach (var scene in LoadedScenes())
+            {
+                if (!scene.isDirty) continue;
+                if (session.originalScenes != null && session.originalScenes.Contains(scene.path)) return true;
+                if (session.copyScenes != null && session.copyScenes.Contains(scene.path)) return true;
+                if (!string.IsNullOrEmpty(session.copyFolder) &&
+                    scene.path.StartsWith(session.copyFolder + "/", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+
+        static bool RefuseDirtyRollback(AutoOptimizeSession session)
+        {
+            if (!HasDirtyAffectedScene(session)) return false;
+            session.failError = "Unsaved changes in an affected scene (original or copy): save or discard them before rolling back.";
+            Debug.LogError("[SceneAudit] " + session.failError);
+            return true;
+        }
+
         // Roll back one applied operation: rebuild the copy with the remaining ones first.
         public static bool RollbackOne(AutoOptimizeSession session, string opId)
         {
+            if (RefuseDirtyRollback(session)) return false;
             if (AutoOptimizer.IsStale(session))
             {
                 session.failError = "Stale plan: the saved scenes, budgets or viewpoints changed since the analysis.";
@@ -95,12 +119,7 @@ namespace UnityTools.SceneOptimization
                 session.failError = "Stale plan: the saved scenes, budgets or viewpoints changed since the analysis.";
                 return false;
             }
-            if (LoadedScenes().Any(s => s.isDirty && !string.IsNullOrEmpty(session.copyFolder) &&
-                                        s.path.StartsWith(session.copyFolder + "/", StringComparison.OrdinalIgnoreCase)))
-            {
-                session.failError = "The copy scene has unsaved changes: save or discard them before rolling back.";
-                return false;
-            }
+            if (RefuseDirtyRollback(session)) return false;
             string folder = session.copyFolder;
             if (!string.IsNullOrEmpty(folder))
             {
@@ -134,6 +153,13 @@ namespace UnityTools.SceneOptimization
 
         public static void RefreshManifest(AutoOptimizeSession session)
         {
+            // Import everything first (synchronously) so every .meta exists before hashing: a
+            // manifest taken before import would miss .meta files the editor creates right after.
+            if (!string.IsNullOrEmpty(session.copyFolder))
+            {
+                try { AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport); }
+                catch (Exception) { }
+            }
             session.copyManifest.Clear();
             if (string.IsNullOrEmpty(session.copyFolder)) return;
             var manifest = ManifestOf(session.copyFolder);
@@ -245,6 +271,9 @@ namespace UnityTools.SceneOptimization
             foreach (var op in remaining) session.appliedIds.Add(op.id);
             WriteMarker(folder, session, "ok", "");
             string oldProblem = "";
+            // A loaded old copy scene (e.g. opened for isolation) must be closed before its folder
+            // goes away, or scene-manager setup restores point at a deleted scene (7.3 follow-up).
+            if (!string.IsNullOrEmpty(oldFolder) && oldFolder != folder) CloseLoadedScenesOf(oldFolder, session);
             if (!string.IsNullOrEmpty(oldFolder) && oldFolder != folder &&
                 CanDeleteCopy(oldFolder, session, out oldProblem) && DeleteCopyFolder(oldFolder))
             {
@@ -252,9 +281,16 @@ namespace UnityTools.SceneOptimization
             }
             else if (!string.IsNullOrEmpty(oldFolder) && oldFolder != folder)
             {
+                session.keptOldCopyPath = oldFolder;
+                session.keptOldCopyReason = oldProblem.Length > 0 ? oldProblem : "it could not be deleted";
                 Debug.LogWarning("[SceneAudit] The previous optimization copy " + oldFolder + " was kept: " +
-                                 (oldProblem.Length > 0 ? oldProblem : "it could not be deleted") +
+                                 session.keptOldCopyReason +
                                  " Remove it manually if you mean to discard it.");
+            }
+            else
+            {
+                session.keptOldCopyPath = "";
+                session.keptOldCopyReason = "";
             }
             Rescan(session);
             RefreshManifest(session);
@@ -320,7 +356,7 @@ namespace UnityTools.SceneOptimization
                 }
                 finally
                 {
-                    EditorSceneManager.RestoreSceneManagerSetup(setup);
+                    SafeRestoreSetup(setup, session);
                 }
                 return true;
             }
@@ -332,6 +368,29 @@ namespace UnityTools.SceneOptimization
                 try { WriteMarker(folder, session, "failed", e.Message); } catch (Exception) { }
                 Debug.LogError("[SceneAudit] Optimization copy failed: " + e.Message + " The copy folder " + folder + " is marked failed; originals are untouched.");
                 return false;
+            }
+        }
+
+        // Closes any loaded scenes of the given copy folder and reopens the originals instead.
+        static void CloseLoadedScenesOf(string folder, AutoOptimizeSession session)
+        {
+            bool any = LoadedScenes().Any(s => !string.IsNullOrEmpty(s.path) &&
+                                               s.path.StartsWith(folder + "/", StringComparison.OrdinalIgnoreCase));
+            if (!any) return;
+            if (isolationSetup != null && isolationSetup.Any(s => !string.IsNullOrEmpty(s.path) &&
+                                             s.path.StartsWith(folder + "/", StringComparison.OrdinalIgnoreCase)))
+                isolationSetup = null;
+            OpenCopies(session.originalScenes);
+        }
+
+        // Restores a scene-manager setup, falling back to the originals when a scene in it is gone.
+        static void SafeRestoreSetup(SceneSetup[] setup, AutoOptimizeSession session)
+        {
+            try { EditorSceneManager.RestoreSceneManagerSetup(setup); }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[SceneAudit] Could not restore the previous scene setup (" + e.Message + "); reopening the original scenes.");
+                if (session != null && session.originalScenes.Length > 0) OpenCopies(session.originalScenes);
             }
         }
 
@@ -1005,7 +1064,7 @@ namespace UnityTools.SceneOptimization
             }
             finally
             {
-                EditorSceneManager.RestoreSceneManagerSetup(setup);
+                SafeRestoreSetup(setup, session);
             }
         }
     }

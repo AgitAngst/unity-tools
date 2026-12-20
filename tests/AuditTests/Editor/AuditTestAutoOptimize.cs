@@ -86,6 +86,30 @@ namespace AuditTestsEditor
                 if (pointsExisted) File.WriteAllBytes(pointsPath, pointsBytes);
                 else File.Delete(pointsPath);
                 Check(!AutoOptimizer.IsStale(probeSession), "restored points file makes the plan fresh again");
+
+                // Unsaved in-memory budget edits count, and a first equivalent save does not (7.3 follow-up 3).
+                var plainBudgets = new VRBudgets();
+                string budgetsPath2 = VRBudgets.FilePath;
+                bool existed2 = File.Exists(budgetsPath2);
+                byte[] savedBytes2 = existed2 ? File.ReadAllBytes(budgetsPath2) : null;
+                if (existed2) File.Delete(budgetsPath2);
+                string printNoFile = AutoOptimizer.ComputeFingerprint(plainBudgets, new string[0], null);
+                File.WriteAllText(budgetsPath2, JsonUtility.ToJson(plainBudgets, true));
+                string printAfterSave = AutoOptimizer.ComputeFingerprint(plainBudgets, new string[0], null);
+                Check(printNoFile == printAfterSave, "first equivalent budgets save is not stale");
+                var editedBudgets = new VRBudgets { drawCallsWarning = plainBudgets.drawCallsWarning + 777 };
+                string printUnsavedEdit = AutoOptimizer.ComputeFingerprint(editedBudgets, new string[0], null);
+                Check(printUnsavedEdit != printAfterSave, "unsaved in-memory budget edit is stale");
+                if (existed2) File.WriteAllBytes(budgetsPath2, savedBytes2);
+                else File.Delete(budgetsPath2);
+
+                // Profile rebuild gate (7.3 follow-up 2): a stale snapshot cannot rebuild.
+                Check(AutoOptimizer.CanRebuild(probeSession), "fresh snapshot may rebuild on profile change");
+                byte[] sceneOrigBytes = File.ReadAllBytes(probeSession.originalScenes[0]);
+                File.AppendAllText(probeSession.originalScenes[0], "\n# rebuild-gate\n");
+                Check(!AutoOptimizer.CanRebuild(probeSession), "changed scene file blocks profile rebuild (new analysis required)");
+                File.WriteAllBytes(probeSession.originalScenes[0], sceneOrigBytes);
+                Check(AutoOptimizer.CanRebuild(probeSession), "restored scene file allows rebuild again");
             }
             log.AppendLine("info: occlusion probe = " + sessions[AutoProfile.Balanced].occlusionProbe);
             Check(JsonUtility.ToJson(budgets, true) == budgetsBefore, "no profile writes the saved budgets");
@@ -377,6 +401,31 @@ namespace AuditTestsEditor
                 "failed rollback recreation keeps the working copy");
             Check(AutoOptimizeApply.RollbackAll(failSession), "rollback all after restoring the original scene file");
 
+            // Dirty affected scenes block RollbackOne before any recreation (7.3 follow-up 1):
+            // two applied operations, dirty copy scene, then dirty original scene.
+            var dirtySession = AutoOptimizer.Build(budgets, AutoProfile.Balanced, OriginalScenes(scenePath), set, bal2.occlusionProbe);
+            FreshSession(dirtySession, budgets, set);
+            var dirtyTex = dirtySession.ops.First(o => o.kind == AutoOpKind.Textures && o.newFormat < 0);
+            var dirtyInst = dirtySession.ops.First(o => o.kind == AutoOpKind.Instancing);
+            Check(AutoOptimizeApply.Apply(dirtySession, new List<AutoOp> { dirtyTex, dirtyInst }), "apply two ops for dirty-rollback test");
+            string dirtyFolder = dirtySession.copyFolder;
+            int dirtyApplied = dirtySession.appliedIds.Count;
+            EditorSceneManager.OpenScene(dirtySession.copyScenes[0], OpenSceneMode.Single);
+            GameObject.Find("TexObj").transform.position += Vector3.right * 3f;
+            EditorSceneManager.MarkSceneDirty(EditorSceneManager.GetActiveScene());
+            Check(EditorSceneManager.GetActiveScene().isDirty, "copy scene is dirty after the unsaved move");
+            Check(!AutoOptimizeApply.RollbackOne(dirtySession, dirtyTex.id) &&
+                  dirtySession.copyFolder == dirtyFolder && dirtySession.appliedIds.Count == dirtyApplied &&
+                  Directory.Exists(dirtyFolder),
+                "RollbackOne refuses a dirty copy scene and keeps state and data");
+            EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+            EditorSceneManager.MarkSceneDirty(EditorSceneManager.GetActiveScene());
+            Check(!AutoOptimizeApply.RollbackOne(dirtySession, dirtyTex.id) &&
+                  dirtySession.copyFolder == dirtyFolder && dirtySession.appliedIds.Count == dirtyApplied,
+                "RollbackOne refuses a dirty original scene and keeps state");
+            EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+            Check(AutoOptimizeApply.RollbackAll(dirtySession), "rollback all works again once scenes are clean");
+
             // Occlusion bake through Compute() inside the copy only (review P1.3).
             long umbraBefore = UmbraSize();
             var occSession = AutoOptimizer.Build(budgets, AutoProfile.Balanced, OriginalScenes(scenePath), set, bal2.occlusionProbe);
@@ -423,6 +472,11 @@ namespace AuditTestsEditor
             Check(withSession.IndexOf("\"optimization\"") >= 0 && withSession.IndexOf("\"copyPath\"") >= 0,
                 "JSON carries the optimization block with a session");
             Check(without.IndexOf("\"optimization\"") < 0, "JSON has no optimization block without a session");
+            var dto = JsonUtility.FromJson<ReportExporter.ReportDto>(withSession);
+            Check(dto.optimization != null && dto.optimization.before.tris == dto.optimization.before.sceneTris &&
+                  dto.optimization.after.tris == dto.optimization.after.sceneTris &&
+                  withSession.IndexOf("\"sceneTris\"") >= 0,
+                "export maxima keep scene and frame families separate (tris is always scene)");
             Check(ReportExporter.ToCsv(result).Split('\n')[0].IndexOf("Optimization") < 0, "CSV header unchanged");
 
             // Session used for export above was rolled back; applied state is in the DTO from the object graph.
