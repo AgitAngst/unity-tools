@@ -257,12 +257,16 @@ namespace UnityTools.SceneOptimization
         [Serializable]
         public sealed class OptimizationMaximaDto
         {
+            // tris/drawCalls keep the historical collapsed meaning (frame when present, else scene);
+            // the explicit scene*/frame* fields below never mix the two families (review P2.8).
             public long tris;
             public long drawCalls;
             public double textureMB;
             public bool hasFrame;
             public long frameTris;
             public int frameDrawCalls;
+            public long sceneTris;
+            public long sceneDrawCalls;
         }
 
         [Serializable]
@@ -543,7 +547,9 @@ namespace UnityTools.SceneOptimization
                 textureMB = Math.Round(maxima.textureMB, 1),
                 hasFrame = maxima.hasFrame,
                 frameTris = maxima.frameTris,
-                frameDrawCalls = maxima.frameDrawCalls
+                frameDrawCalls = maxima.frameDrawCalls,
+                sceneTris = maxima.sceneTris,
+                sceneDrawCalls = maxima.drawCalls
             };
         }
 

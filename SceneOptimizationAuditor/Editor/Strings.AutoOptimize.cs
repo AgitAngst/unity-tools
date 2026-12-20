@@ -55,14 +55,17 @@ namespace UnityTools.SceneOptimization
             Add("ui.auto.op.shadows", "Turn off shadows beyond {0} m from counted viewpoints: {1}", "Выключить тени дальше {0} м от учтённых точек: {1}");
             Add("ui.auto.op.loddist", "New LOD transitions for {0}: {1}", "Новые переходы LOD для {0}: {1}");
             Add("ui.auto.op.instancing", "Enable GPU Instancing on {0} ({1} users of one mesh)", "Включить GPU Instancing у {0} ({1} пользователей одного меша)");
-            Add("ui.auto.op.dupmats", "Replace {1} with {0} everywhere in the copy ({2} materials merged)", "Заменить {1} на {0} везде в копии ({2} материалов слито)");
+            Add("ui.auto.op.dupmats", "Replace {1} with {0} everywhere in the copy ({2})", "Заменить {1} на {0} везде в копии ({2})");
             Add("ui.auto.op.texture", "Cap {0} at {1} px{2}", "Ограничить {0} размером {1} пкс{2}");
             Add("ui.auto.op.textureReformat", " and compress", " и сжать");
             Add("ui.auto.op.static", "Mark {0} Batching Static", "Пометить {0} как Batching Static");
             Add("ui.auto.op.occlusion", "Mark {0} objects OcclusionCullingStatic in the copy", "Пометить {0} объектов OcclusionCullingStatic в копии");
             Add("ui.auto.op.lightingHard", "Hard shadows for {0} instead of soft", "Жёсткие тени у {0} вместо мягких");
             Add("ui.auto.op.lightingGi", "ReceiveGI Probes for small lightmapped {0}", "ReceiveGI Probes у малого запечённого {0}");
-            Add("ui.auto.op.lodgen", "Generate a reduced LOD mesh for {0}: {1} → {2} tris", "Сгенерировать уменьшенный меш LOD для {0}: {1} → {2} tris");
+            Add("ui.auto.op.lightingProbe", "Box projection for reflection probe {0}", "Box projection у reflection probe {0}");
+            Add("ui.auto.skip.physics", "has a collider — merging would destroy it, skipped", "есть коллайдер — объединение уничтожило бы его, пропущено");
+            Add("ui.auto.skip.uv2", "has UV2 (lightmap data) — generation skipped", "есть UV2 (данные lightmap) — генерация пропущена");
+            Add("ui.auto.op.lodgen", "Generate a reduced LOD mesh for {0}: {1} → {2} tris (bounds {3} m)", "Сгенерировать уменьшенный меш LOD для {0}: {1} → {2} tris (границы {3} м)");
             Add("ui.auto.op.merge", "Merge {0} objects with one material into one mesh: draw calls {1} → {2}", "Объединить {0} объектов с одним материалом в один меш: draw calls {1} → {2}");
             Add("ui.auto.gain.none", "—", "—");
             Add("ui.auto.gain", "{0} MB, {1} draw calls, {2} tris", "{0} МБ, {1} draw calls, {2} tris");
@@ -93,6 +96,7 @@ namespace UnityTools.SceneOptimization
             Add("ui.auto.appliedNote", "Applied to the copy only: {0}", "Применено только к копии: {0}");
             Add("ui.auto.rollbackNote", "Rolled back: {0}", "Откачено: {0}");
             Add("ui.auto.realized", "realized {0}", "реализовано {0}");
+            Add("ui.auto.dupmats.count", "{0} material merged|{0} materials merged", "{0} материал слит|{0} материала слито|{0} материалов слито");
         }
     }
 }

@@ -50,9 +50,11 @@ component of the version shown in the window) is the repository commit count at 
 
 ### Operations package B (tasks 5.x)
 
-- Occlusion spike result: Unity 2019.4 has no programmatic bake (`UnityEditor.StaticOcclusionCulling`
-  exposes no Bake method — only `SetDefaultOcclusionBakeSettings`), so the operation is preparation-only:
-  occluder/occludee flags in the copy, "manual Bake required", zero effect, excluded from totals.
+- Occlusion spike result (corrected after the 7.3 review): Unity 2019.4 has no Bake-named method, but
+  `StaticOcclusionCulling.Compute()` exists and bakes every loaded scene — so it runs only inside the
+  copy creation, with exclusively copy scenes loaded (the original setup is saved and restored), and
+  the result is verified (`isRunning` finished, `umbraDataSize > 0` in the copy, originals untouched).
+  Preparation-only with zero effect remains the fallback when no verified bake path produces data.
 - Lighting (soft→hard shadows, small lightmapped objects to light probes) as its own group behind its
   own confirmation; lightmaps are never baked automatically.
 - LOD generation by the tool's own vertex-clustering decimator (static triangle meshes without

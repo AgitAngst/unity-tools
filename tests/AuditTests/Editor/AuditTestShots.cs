@@ -113,6 +113,12 @@ namespace AuditTestsEditor
                 if (File.Exists(file)) File.Delete(file);
             }
             if (HasArg("-shotViewpoints")) Invoke("ViewpointsForShot");
+            if (HasArg("-shotAutoHeat"))
+            {
+                Invoke("ViewpointsForShot");
+                SetField("tab", 1);
+                window.position = new Rect(1050, 80, 560, 860);
+            }
             if (HasArg("-shotZone")) Invoke("ZoneForShot");
             if (HasArg("-shotTour")) Invoke("TourForShot", Arg("-shotTour") != "noheadset");
             if (HasArg("-shotLight"))
@@ -181,7 +187,16 @@ namespace AuditTestsEditor
             var previewWindow = HasArg("-shotAutoOptimize")
                 ? Resources.FindObjectsOfTypeAll<AutoOptimizeWindow>().FirstOrDefault() : null;
             if (previewWindow != null) previewWindow.Repaint();
+            if (frames == 12 && HasArg("-shotAutoHeat"))
+            {
+                // Park the Scene view over the placed viewpoints so the heat spheres are in frame.
+                var look = typeof(AuditorWindow).GetMethod("LookFrom", BindingFlags.Static | BindingFlags.NonPublic, null,
+                    new[] { typeof(Vector3), typeof(float), typeof(float) }, null);
+                if (look != null) look.Invoke(null, new object[] { new Vector3(34f, 24f, -34f), -45f, 28f });
+                SceneView.RepaintAll();
+            }
             if (frames == 40) File.WriteAllText(output + ".ready",
+                HasArg("-shotAutoHeat") ? "TestProject2019" :
                 previewWindow != null ? Strings.Get("ui.auto.title") : Strings.Get("ui.title"));
             bool done = File.Exists(output + ".done");
             if (frames < 40 || (!done && EditorApplication.timeSinceStartup - started < 120)) return;

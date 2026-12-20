@@ -38,6 +38,12 @@ namespace UnityTools.SceneOptimization
                 return false;
             }
             if (ops == null || ops.Count == 0) return false;
+            // Lighting is enforced here, not only in the preview UI (review P2.11).
+            if (ops.Any(o => o.Lighting) && !session.lightingConfirmed)
+            {
+                session.failError = "Lighting changes require their own confirmation in the preview.";
+                return false;
+            }
 
             foreach (var op in ops)
             {
@@ -61,6 +67,7 @@ namespace UnityTools.SceneOptimization
             foreach (var op in ops) session.appliedIds.Add(op.id);
             WriteMarker(folder, session, "ok", "");
             Rescan(session);
+            RefreshManifest(session);
             Debug.Log("[SceneAudit] Optimization applied to copy " + folder + " (" + ops.Count + " operations). Originals untouched.");
             return true;
         }
@@ -88,27 +95,136 @@ namespace UnityTools.SceneOptimization
                 session.failError = "Stale plan: the saved scenes, budgets or viewpoints changed since the analysis.";
                 return false;
             }
+            if (LoadedScenes().Any(s => s.isDirty && !string.IsNullOrEmpty(session.copyFolder) &&
+                                        s.path.StartsWith(session.copyFolder + "/", StringComparison.OrdinalIgnoreCase)))
+            {
+                session.failError = "The copy scene has unsaved changes: save or discard them before rolling back.";
+                return false;
+            }
             string folder = session.copyFolder;
+            if (!string.IsNullOrEmpty(folder))
+            {
+                // Nothing is deleted (and the session state stays intact) unless the folder still
+                // carries this session's marker AND its whole contents match the apply-time manifest:
+                // files the user added or edited inside the copy are never silently destroyed (P1.2).
+                string problem;
+                if (!CanDeleteCopy(folder, session, out problem))
+                {
+                    session.failError = problem;
+                    Debug.LogError("[SceneAudit] " + problem);
+                    return false;
+                }
+                if (!DeleteCopyFolder(folder))
+                {
+                    session.failError = "Could not delete the optimization copy " + folder + "; delete it manually under Assets/SceneAuditOptimized.";
+                    Debug.LogError("[SceneAudit] " + session.failError);
+                    return false;
+                }
+            }
             session.appliedIds.Clear();
             session.copyFolder = "";
             session.copyScenes = new string[0];
             session.assetCopies.Clear();
+            session.copyManifest.Clear();
             session.hasAfter = false;
-            if (!string.IsNullOrEmpty(folder) && FolderIsOurs(folder, session))
+            return true;
+        }
+
+        // ---- copy contents manifest (review P1.2): relPath -> SHA-256 over every file incl. .meta ----
+
+        public static void RefreshManifest(AutoOptimizeSession session)
+        {
+            session.copyManifest.Clear();
+            if (string.IsNullOrEmpty(session.copyFolder)) return;
+            var manifest = ManifestOf(session.copyFolder);
+            foreach (var pair in manifest) session.copyManifest[pair.Key] = pair.Value;
+        }
+
+        static Dictionary<string, string> ManifestOf(string folder)
+        {
+            var result = new Dictionary<string, string>();
+            if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder)) return result;
+            foreach (var file in Directory.GetFiles(folder, "*", SearchOption.AllDirectories))
             {
-                if (!AssetDatabase.DeleteAsset(folder))
+                string rel = file.Substring(folder.Length).TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    .Replace('\\', '/');
+                result[rel] = HashFileBytes(file);
+            }
+            return result;
+        }
+
+        static string HashFileBytes(string path)
+        {
+            try
+            {
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                using (var stream = File.OpenRead(path))
+                    return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+            }
+            catch (Exception) { return "unreadable"; }
+        }
+
+        // True only when the folder is ours by marker and its contents (every file, imported or not,
+        // including .meta) are byte-identical to the apply-time manifest.
+        public static bool CanDeleteCopy(string folder, AutoOptimizeSession session, out string problem)
+        {
+            problem = "";
+            if (!FolderIsOurs(folder, session))
+            {
+                problem = "Refusing to delete " + folder + ": it does not carry this session's marker.";
+                return false;
+            }
+            if (session.copyManifest.Count == 0)
+            {
+                problem = "Refusing to delete " + folder + ": no apply-time contents record for this session.";
+                return false;
+            }
+            var now = ManifestOf(folder);
+            foreach (var pair in now)
+            {
+                string expected;
+                if (!session.copyManifest.TryGetValue(pair.Key, out expected))
                 {
-                    Debug.LogError("[SceneAudit] Could not delete the optimization copy " + folder + "; delete it manually under Assets/SceneAuditOptimized.");
+                    problem = "Refusing to delete " + folder + ": it contains a file that is not part of the applied copy (" + pair.Key + "). Your edits in the copy are kept; delete the folder manually if you mean to discard them.";
+                    return false;
+                }
+                if (!string.Equals(expected, pair.Value, StringComparison.Ordinal))
+                {
+                    problem = "Refusing to delete " + folder + ": " + pair.Key + " changed since the operations were applied. Your edits in the copy are kept; delete the folder manually if you mean to discard them.";
+                    return false;
+                }
+            }
+            foreach (var pair in session.copyManifest)
+            {
+                if (!now.ContainsKey(pair.Key))
+                {
+                    problem = "Refusing to delete " + folder + ": " + pair.Key + " is missing from the copy. Delete the folder manually if you mean to discard it.";
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        static bool DeleteCopyFolder(string folder)
+        {
+            if (AssetDatabase.IsValidFolder(folder) || !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(folder)))
+            {
+                if (!AssetDatabase.DeleteAsset(folder)) return false;
+                AssetDatabase.Refresh();
+            }
+            // Anything left on disk was verified byte-identical to the manifest above: remove it too
+            // (unimported files AssetDatabase does not know about).
+            if (Directory.Exists(folder))
+            {
+                try { Directory.Delete(folder, true); }
+                catch (Exception e)
+                {
+                    Debug.LogError("[SceneAudit] Could not remove the rest of " + folder + ": " + e.Message);
                     return false;
                 }
                 AssetDatabase.Refresh();
             }
-            else if (!string.IsNullOrEmpty(folder))
-            {
-                Debug.LogError("[SceneAudit] Refusing to delete " + folder + ": it does not carry this session's marker.");
-                return false;
-            }
-            return true;
+            return !Directory.Exists(folder);
         }
 
         static bool Recreate(AutoOptimizeSession session, List<AutoOp> remaining)
@@ -128,12 +244,20 @@ namespace UnityTools.SceneOptimization
             session.appliedIds.Clear();
             foreach (var op in remaining) session.appliedIds.Add(op.id);
             WriteMarker(folder, session, "ok", "");
-            if (!string.IsNullOrEmpty(oldFolder) && FolderIsOurs(oldFolder, session))
+            string oldProblem = "";
+            if (!string.IsNullOrEmpty(oldFolder) && oldFolder != folder &&
+                CanDeleteCopy(oldFolder, session, out oldProblem) && DeleteCopyFolder(oldFolder))
             {
-                if (AssetDatabase.DeleteAsset(oldFolder)) AssetDatabase.Refresh();
-                else Debug.LogWarning("[SceneAudit] The previous optimization copy " + oldFolder + " could not be deleted; remove it manually.");
+                // Old copy removed only when verified unchanged (handled above).
+            }
+            else if (!string.IsNullOrEmpty(oldFolder) && oldFolder != folder)
+            {
+                Debug.LogWarning("[SceneAudit] The previous optimization copy " + oldFolder + " was kept: " +
+                                 (oldProblem.Length > 0 ? oldProblem : "it could not be deleted") +
+                                 " Remove it manually if you mean to discard it.");
             }
             Rescan(session);
+            RefreshManifest(session);
             return true;
         }
 
@@ -149,8 +273,11 @@ namespace UnityTools.SceneOptimization
             {
                 EnsureFolder(AutoOptimizer.CopyRoot);
                 string leaf = folder.Substring(AutoOptimizer.CopyRoot.Length + 1);
-                AssetDatabase.CreateFolder(AutoOptimizer.CopyRoot, leaf);
-                WriteMarker(folder, session, "building", "");
+                if (AssetDatabase.CreateFolder(AutoOptimizer.CopyRoot, leaf) == "" && !AssetDatabase.IsValidFolder(folder))
+                    throw new InvalidOperationException("Could not create the copy folder " + folder + " (it may already exist on disk).");
+                if (Directory.Exists(folder) && !File.Exists(folder + "/" + AutoOptimizer.MarkerFile) &&
+                    Directory.GetFiles(folder, "*", SearchOption.AllDirectories).Length > 0)
+                    throw new InvalidOperationException("The copy folder " + folder + " already contains files that are not ours; refusing to use it.");
 
                 var scenes = new List<string>();
                 foreach (var original in session.originalScenes)
@@ -160,6 +287,9 @@ namespace UnityTools.SceneOptimization
                         throw new InvalidOperationException("CopyAsset failed for scene " + original + " -> " + dest);
                     scenes.Add(dest);
                 }
+                // The marker lands only after the scene copies succeeded, so a foreign folder is
+                // never claimed by an early marker write (review P2.7).
+                WriteMarker(folder, session, "building", "");
                 copyScenes = scenes.ToArray();
                 // Targets resolve against the copy being built right now, not the previous one.
                 session.copyScenes = copyScenes;
@@ -270,7 +400,9 @@ namespace UnityTools.SceneOptimization
             string basePath = AutoOptimizer.CopyRoot + "/" + Sanitize(first) + "-" + tag;
             string candidate = basePath;
             int n = 2;
-            while (AssetDatabase.IsValidFolder(candidate) || !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(candidate)))
+            // Disk existence counts too: a folder Unity has not imported yet is still the user's.
+            while (AssetDatabase.IsValidFolder(candidate) || !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(candidate)) ||
+                   Directory.Exists(candidate) || File.Exists(candidate))
                 candidate = basePath + "-" + (n++);
             return candidate;
         }
@@ -445,7 +577,7 @@ namespace UnityTools.SceneOptimization
                 case AutoOpKind.DuplicateMaterials: ApplyDuplicateMaterials(session, op, assetCopies); break;
                 case AutoOpKind.Textures: ApplyTexture(session, op, assetCopies); break;
                 case AutoOpKind.StaticBatching: ApplyStatic(session, op); break;
-                case AutoOpKind.Occlusion: ApplyOcclusion(session, op); break;
+                case AutoOpKind.Occlusion: ApplyOcclusion(session, op, folder); break;
                 case AutoOpKind.Lighting: ApplyLighting(session, op); break;
                 case AutoOpKind.LodGeneration: ApplyLodGeneration(session, op, folder); break;
                 case AutoOpKind.MeshMerge: ApplyMeshMerge(session, op, folder, assetCopies); break;
@@ -518,7 +650,15 @@ namespace UnityTools.SceneOptimization
             if (assetCopies.TryGetValue(op.keepAssetPath, out keepCopy))
                 keep = AssetDatabase.LoadAssetAtPath<Material>(keepCopy);
             if (keep == null) { op.applyNote = "kept material copy missing - skipped"; return; }
-            var drops = new HashSet<string>(op.dropAssetPaths);
+            // RemapSceneAssets already pointed the copy scene at the copied drop materials, so the
+            // comparison has to run against the copies' paths, not the originals' (review P1.1).
+            var drops = new HashSet<string>();
+            foreach (var drop in op.dropAssetPaths)
+            {
+                drops.Add(drop);
+                string dropCopy;
+                if (assetCopies.TryGetValue(drop, out dropCopy)) drops.Add(dropCopy);
+            }
             int replaced = 0;
             foreach (var go in Targets(session, op))
             {
@@ -574,7 +714,7 @@ namespace UnityTools.SceneOptimization
             }
         }
 
-        static void ApplyOcclusion(AutoOptimizeSession session, AutoOp op)
+        static void ApplyOcclusion(AutoOptimizeSession session, AutoOp op, string folder)
         {
             foreach (var go in Targets(session, op))
             {
@@ -589,13 +729,29 @@ namespace UnityTools.SceneOptimization
             }
             try
             {
-                var type = ReflectionUtil.FindType("UnityEditor.StaticOcclusionCulling");
-                var method = type != null ? ReflectionUtil.FindStaticMethod(type, "Bake", Type.EmptyTypes) : null;
-                if (method == null) method = type != null ? ReflectionUtil.FindStaticMethod(type, "BakeAllScenes", Type.EmptyTypes) : null;
-                if (method == null) throw new InvalidOperationException("bake method not found");
-                method.Invoke(null, null);
-                op.applyNote = "occlusion baked in the copy";
-                op.prepOnly = false;
+                // Compute() bakes every loaded scene: only ever call it when exclusively the copy
+                // scenes built for this session are loaded (originals are closed by CreateCopy).
+                var loaded = LoadedScenes();
+                bool onlyCopies = loaded.Count > 0 && loaded.All(s =>
+                    !string.IsNullOrEmpty(folder) &&
+                    s.path.StartsWith(folder + "/", StringComparison.OrdinalIgnoreCase));
+                if (!onlyCopies)
+                {
+                    op.prepOnly = true;
+                    op.applyNote = "bake skipped - original scenes are loaded; preparation only in the copy";
+                    return;
+                }
+                long umbra = AutoOptimizer.BakeOcclusionInCopy(session.occlusionProbe, folder);
+                if (umbra > 0)
+                {
+                    op.prepOnly = false;
+                    op.applyNote = "occlusion baked in the copy (umbra " + umbra + " bytes)";
+                }
+                else
+                {
+                    op.prepOnly = true;
+                    op.applyNote = "bake produced no data in the copy - preparation only, manual Bake required";
+                }
             }
             catch (Exception e)
             {
@@ -617,6 +773,11 @@ namespace UnityTools.SceneOptimization
                 {
                     var renderer = go.GetComponent<MeshRenderer>();
                     if (renderer != null) { renderer.receiveGI = ReceiveGI.LightProbes; RecordOverride(renderer); }
+                }
+                else if (op.lightAction == "probeBox")
+                {
+                    var probe = go.GetComponent<ReflectionProbe>();
+                    if (probe != null && !probe.boxProjection) { probe.boxProjection = true; RecordOverride(probe); }
                 }
             }
         }
@@ -797,16 +958,21 @@ namespace UnityTools.SceneOptimization
                 }
                 // Viewpoint maxima on the copy with the same points and directions as the analysis.
                 var set = ViewpointSet.Load(session.copyScenes);
-                set.points = session.points.Select(p => new Viewpoint
+                // Same points as the analysis: same kinds, yaw/pitch and direction modes; the
+                // maxima below use the same subset as "before" (was estimated, inside the zone).
+                var clones = session.points.Select(p => new Viewpoint
                 {
                     id = Guid.NewGuid().ToString("N"),
-                    kind = ViewpointKind.Manual,
+                    kind = p.kind,
+                    number = 1,
+                    objectName = p.objectName ?? "",
                     position = p.position,
                     hasYaw = p.hasYaw,
                     yaw = p.yaw,
                     pitch = p.pitch,
                     dirMode = p.dirMode
                 }).ToList();
+                set.points = clones;
                 foreach (var point in set.points) point.ClearEstimate();
                 if (set.points.Count > 0)
                 {
@@ -814,9 +980,11 @@ namespace UnityTools.SceneOptimization
                     long maxTris = 0;
                     int maxDc = 0;
                     bool any = false;
-                    foreach (var point in set.points)
+                    for (int i = 0; i < clones.Count; i++)
                     {
-                        if (!point.Estimated) continue;
+                        var point = clones[i];
+                        var snapshot = session.points[i];
+                        if (!point.Estimated || !snapshot.wasEstimated || snapshot.outsideZone) continue;
                         any = true;
                         maxTris = Math.Max(maxTris, ViewpointEstimator.MaxTris(point));
                         maxDc = Math.Max(maxDc, ViewpointEstimator.MaxDrawCalls(point));

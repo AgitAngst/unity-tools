@@ -1,8 +1,9 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Text;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -41,6 +42,11 @@ namespace AuditTestsEditor
 
         static void AutoOptimizeAll()
         {
+            // Dirty/untitled refusal (review P2.6/P3.14).
+            var untitled = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            Check(AutoOptimizer.RefusalKey(new List<Scene> { untitled }) == "ui.auto.dirty", "untitled scene refused");
+            EditorSceneManager.MarkSceneDirty(untitled);
+            Check(AutoOptimizer.RefusalKey(new List<Scene> { untitled }) == "ui.auto.dirty", "dirty scene refused");
             PureAuto();
             var scenePath = AutoScene();
             var budgets = new VRBudgets();
@@ -54,9 +60,32 @@ namespace AuditTestsEditor
                 var session = AutoOptimizer.Build(budgets, profile, scenes, set, AutoOptimizer.ProbeOcclusionBake());
                 session.budgets = budgets;
                 session.pointsFile = set.filePath;
-                session.fingerprint = AutoOptimizer.ComputeFingerprint(budgets, session.originalScenes, set.filePath);
+                session.fingerprint = AutoOptimizer.SessionFingerprint(session);
                 session.hotspots.AddRange(AutoOptimizer.Hotspots(set, budgets));
                 sessions[profile] = session;
+            }
+            // Staleness by budgets file and by points file (review P2.6): the in-memory budgets
+            // object is untouched, only the files on disk change.
+            {
+                var probeSession = sessions[AutoProfile.Balanced];
+                string budgetsPath = VRBudgets.FilePath;
+                bool budgetsExisted = File.Exists(budgetsPath);
+                byte[] budgetsBytes = budgetsExisted ? File.ReadAllBytes(budgetsPath) : null;
+                File.WriteAllText(budgetsPath, (budgetsExisted ? Encoding.UTF8.GetString(budgetsBytes) : "{}") + "\n");
+                Check(AutoOptimizer.IsStale(probeSession), "budgets file edit on disk makes the plan stale");
+                if (budgetsExisted) File.WriteAllBytes(budgetsPath, budgetsBytes);
+                else File.Delete(budgetsPath);
+                Check(!AutoOptimizer.IsStale(probeSession), "restored budgets file makes the plan fresh again");
+
+                string pointsPath = probeSession.pointsFile;
+                bool pointsExisted = File.Exists(pointsPath);
+                byte[] pointsBytes = pointsExisted ? File.ReadAllBytes(pointsPath) : null;
+                Directory.CreateDirectory(Path.GetDirectoryName(pointsPath));
+                File.WriteAllText(pointsPath, "{}");
+                Check(AutoOptimizer.IsStale(probeSession), "points file appearing/changing makes the plan stale");
+                if (pointsExisted) File.WriteAllBytes(pointsPath, pointsBytes);
+                else File.Delete(pointsPath);
+                Check(!AutoOptimizer.IsStale(probeSession), "restored points file makes the plan fresh again");
             }
             log.AppendLine("info: occlusion probe = " + sessions[AutoProfile.Balanced].occlusionProbe);
             Check(JsonUtility.ToJson(budgets, true) == budgetsBefore, "no profile writes the saved budgets");
@@ -97,7 +126,9 @@ namespace AuditTestsEditor
                 "near-duplicate material not merged");
 
             // 4.5 textures: proposed, original importer untouched by the analysis.
-            var texOp = bal.ops.FirstOrDefault(o => o.kind == AutoOpKind.Textures && o.assetPaths.Any(p => p.Contains("T_4096")));
+            var texOp = bal.ops.FirstOrDefault(o => o.kind == AutoOpKind.Textures && o.newFormat < 0 && o.assetPaths.Any(p => p.Contains("T_4096")));
+            Check(bal.ops.Any(o => o.kind == AutoOpKind.Textures && o.newFormat >= 0 && o.assetPaths.Any(p => p.Contains("T_Raw") || p.Contains("T_Rgba32"))),
+                "texture recompression is its own visible row next to the resize row");
             var origImporter = (TextureImporter)AssetImporter.GetAtPath(AuditTestAssets.Big4096.mainTexture != null ? AssetDatabase.GetAssetPath(AuditTestAssets.Big4096.mainTexture) : "");
             Check(texOp != null && texOp.gainMB > 0, "oversized texture proposed with MB freed");
             Check(texOp != null && origImporter != null && origImporter.GetPlatformTextureSettings("Standalone").overridden == false,
@@ -108,10 +139,14 @@ namespace AuditTestsEditor
             Check(!bal.ops.Any(o => o.kind == AutoOpKind.StaticBatching && OpTargets(o, "StaticScripted")), "script-driven object not proposed for static");
             Check(bal.skips.Any(s => s.kind == AutoOpKind.StaticBatching && s.target == "StaticScripted"), "script-driven skip recorded");
 
-            // 5.2 occlusion honest prep-only state from the probe.
+            // 5.2 occlusion: the 2019.4 probe finds Compute() (review P1.3) — bake runs in the copy.
             var occ = OpOf(bal, AutoOpKind.Occlusion, null);
             bool bake = AutoOptimizer.BakeAvailable(bal.occlusionProbe);
-            Check(occ != null && occ.prepOnly == !bake, "occlusion is prep-only without a verified bake path (probe: " + bal.occlusionProbe + ")");
+            Check(bake && bal.occlusionProbe.IndexOf("Compute", StringComparison.Ordinal) >= 0,
+                "occlusion probe finds StaticOcclusionCulling.Compute (" + bal.occlusionProbe + ")");
+            Check(occ != null && occ.prepOnly == !bake, "occlusion queued for a real bake in the copy (probe: " + bal.occlusionProbe + ")");
+            Check(bal.ops.Zip(bal.ops.Skip(1), (a, b) => AutoOptimizer.Share(a, budgets) + 1e-12 >= AutoOptimizer.Share(b, budgets)).All(x => x),
+                "queue ordered by share of the user budgets, descending");
 
             // 5.3 lighting separate and unselected by default.
             var lighting = bal.ops.Where(o => o.kind == AutoOpKind.Lighting).ToList();
@@ -126,6 +161,9 @@ namespace AuditTestsEditor
             var merge = bal.ops.FirstOrDefault(o => o.kind == AutoOpKind.MeshMerge);
             Check(merge != null && merge.countBefore >= 10 && merge.countAfter == 1 && merge.gainTris <= 0,
                 "merge proposes draw calls 10+ -> 1 with no tris claimed");
+            Check(bal.skips.Any(s => s.kind == AutoOpKind.MeshMerge && s.target == "MergePhys" && s.reasonKey == "ui.auto.skip.physics") &&
+                  !merge.objectKeys.Any(k => k.EndsWith("|MergePhys")),
+                "physics object excluded from merge with a recorded reason");
 
             // Isolation of the queue maths: copy scenes never enter the build.
             Check(bal.originalScenes.All(p => !AutoOptimizer.IsCopyScene(p)), "queue built from originals only");
@@ -139,6 +177,7 @@ namespace AuditTestsEditor
                 { plainPath, FileHash(plainPath) },
                 { noInstPath, FileHash(noInstPath) },
                 { prefabPath, FileHash(prefabPath) },
+                { AssetDatabase.GetAssetPath(AuditTestAssets.MatDupB), FileHash(AssetDatabase.GetAssetPath(AuditTestAssets.MatDupB)) },
                 { AssetDatabase.GetAssetPath(AuditTestAssets.Grid30k), FileHash(AssetDatabase.GetAssetPath(AuditTestAssets.Grid30k)) }
             };
 
@@ -189,7 +228,17 @@ namespace AuditTestsEditor
             var copyMat2 = AssetDatabase.LoadAssetAtPath<Material>(bal.assetCopies[instOp.assetPaths[0]]);
             Check(copyMat2 != null && copyMat2.enableInstancing, "remaining instancing still applied after rollback");
 
-            Check(AutoOptimizeApply.RollbackAll(bal) && bal.copyFolder.Length == 0, "rollback all deletes the copy");
+            // A file the user added inside the copy (even unimported) blocks the rollback delete:
+            // state and data are preserved until the folder matches the apply-time manifest again.
+            string balFolderNow = bal.copyFolder;
+            string userEdit = balFolderNow + "/user-edit.txt";
+            File.WriteAllText(userEdit, "keep me");
+            string balFolderKept = bal.copyFolder;
+            Check(!AutoOptimizeApply.RollbackAll(bal) && bal.copyFolder == balFolderKept && File.Exists(userEdit),
+                "rollback refuses to delete a copy with user files; session state kept");
+            File.Delete(userEdit);
+            if (File.Exists(userEdit + ".meta")) File.Delete(userEdit + ".meta");
+            Check(AutoOptimizeApply.RollbackAll(bal) && bal.copyFolder.Length == 0, "rollback all deletes the copy once it matches the manifest again");
             CheckHashes(hashes, "originals after rollback all");
             AssetDatabase.DeleteAsset(expectedBase);
 
@@ -201,6 +250,8 @@ namespace AuditTestsEditor
             var texOnly = fresh.ops.First(o => o.kind == AutoOpKind.Textures);
             Check(AutoOptimizeApply.Apply(fresh, new List<AutoOp> { texOnly }), "apply without lighting");
             Check(CopyLightShadows(fresh) == LightShadows.Soft, "lighting unchanged without confirmation");
+            Check(!AutoOptimizeApply.Apply(fresh, lightOps), "Apply itself refuses lighting without confirmation");
+            fresh.lightingConfirmed = true;
             Check(AutoOptimizeApply.Apply(fresh, lightOps), "apply lighting with confirmation");
             Check(CopyLightShadows(fresh) == LightShadows.Hard, "soft shadows became hard in the copy only");
             EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
@@ -224,6 +275,7 @@ namespace AuditTestsEditor
             long mergedTris = merged != null ? AuditContext.Tris(merged.GetComponent<MeshFilter>().sharedMesh) : -1;
             Check(merged != null && mergedTris == mergeTrisBefore, "merged mesh keeps the triangles (" + mergedTris + " vs " + mergeTrisBefore + ")");
             Check(mergeOp.realizedDrawCalls > 0, "merged draw calls realized: " + mergeOp.realizedDrawCalls);
+            Check(GameObject.Find("MergePhys") != null, "physics object survives the merge in the copy");
             EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
             CheckHashes(hashes, "originals after merge");
             AutoOptimizeApply.RollbackAll(mergeSession);
@@ -263,6 +315,107 @@ namespace AuditTestsEditor
                 AutoOptimizeApply.RollbackAll(prefabSession);
             }
 
+            // Cancelling the preview (applying nothing) creates no copy folder (review P3.14).
+            string copiesRoot = Path.Combine(Application.dataPath, "SceneAuditOptimized");
+            int foldersBefore = Directory.Exists(copiesRoot) ? Directory.GetDirectories(copiesRoot).Length : 0;
+            Check(!AutoOptimizeApply.Apply(bal, new List<AutoOp>()) &&
+                  (Directory.Exists(copiesRoot) ? Directory.GetDirectories(copiesRoot).Length : 0) == foldersBefore,
+                "applying nothing creates no copy");
+
+            // Duplicate materials actually applied in the copy (review P1.1).
+            var dupSession = AutoOptimizer.Build(budgets, AutoProfile.Balanced, OriginalScenes(scenePath), set, bal2.occlusionProbe);
+            FreshSession(dupSession, budgets, set);
+            var dupOp = dupSession.ops.First(o => o.kind == AutoOpKind.DuplicateMaterials);
+            Check(AutoOptimizeApply.Apply(dupSession, new List<AutoOp> { dupOp }), "apply duplicate materials");
+            EditorSceneManager.OpenScene(dupSession.copyScenes[0], OpenSceneMode.Single);
+            var dupBRenderer = GameObject.Find("DupBObj").GetComponent<Renderer>();
+            string dupBMaterialPath = AssetDatabase.GetAssetPath(dupBRenderer.sharedMaterial);
+            Check(dupBMaterialPath.StartsWith("Assets/SceneAuditOptimized/") && dupBRenderer.sharedMaterial.name.StartsWith("M_DupA"),
+                "copy renderer now uses the kept material copy (" + dupBRenderer.sharedMaterial.name + ")");
+            int isolated = 0;
+            string isolatedName = "";
+            foreach (var key in dupOp.objectKeys)
+            {
+                var parts = key.Split(new[] { '|' }, 2);
+                var foundGo = AutoOptimizer.FindByPath(SceneManager.GetActiveScene(), parts[1]);
+                if (foundGo != null) { isolated++; isolatedName = foundGo.name; }
+            }
+            Check(isolated == 1 && isolatedName == "DupBObj", "isolation selects exactly the operation's objects in the copy");
+            EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+            Check(GameObject.Find("DupBObj").GetComponent<Renderer>().sharedMaterial == AuditTestAssets.MatDupB,
+                "original renderer still uses M_DupB");
+            CheckHashes(hashes, "originals after duplicate merge");
+            AutoOptimizeApply.RollbackAll(dupSession);
+
+            // Modified copy scene file blocks rollback until restored byte for byte (review P1.2).
+            var modSession = AutoOptimizer.Build(budgets, AutoProfile.Balanced, OriginalScenes(scenePath), set, bal2.occlusionProbe);
+            FreshSession(modSession, budgets, set);
+            var modTex = modSession.ops.First(o => o.kind == AutoOpKind.Textures && o.newFormat < 0);
+            Check(AutoOptimizeApply.Apply(modSession, new List<AutoOp> { modTex }), "apply for modified-copy test");
+            string copySceneFile = modSession.copyScenes[0];
+            byte[] copyBytes = File.ReadAllBytes(copySceneFile);
+            File.AppendAllText(copySceneFile, "\n# user edit\n");
+            string modFolder = modSession.copyFolder;
+            Check(!AutoOptimizeApply.RollbackAll(modSession) && modSession.copyFolder == modFolder && Directory.Exists(modFolder),
+                "rollback refuses a copy whose scene file changed");
+            File.WriteAllBytes(copySceneFile, copyBytes);
+            Check(AutoOptimizeApply.RollbackAll(modSession), "rollback succeeds after the copy matches the manifest again");
+
+            // Failed rollback recreation keeps the working copy (review P3.14).
+            var failSession = AutoOptimizer.Build(budgets, AutoProfile.Balanced, OriginalScenes(scenePath), set, bal2.occlusionProbe);
+            FreshSession(failSession, budgets, set);
+            var failTex = failSession.ops.First(o => o.kind == AutoOpKind.Textures && o.newFormat < 0);
+            var failInst = failSession.ops.First(o => o.kind == AutoOpKind.Instancing);
+            Check(AutoOptimizeApply.Apply(failSession, new List<AutoOp> { failTex, failInst }), "apply for failed-rollback test");
+            string workingFolder = failSession.copyFolder;
+            string movedScene = scenePath + ".bak-auto";
+            File.Move(scenePath, movedScene);
+            bool rolledBack = AutoOptimizeApply.RollbackOne(failSession, failTex.id);
+            File.Move(movedScene, scenePath);
+            AssetDatabase.ImportAsset(scenePath, ImportAssetOptions.ForceUpdate);
+            Check(!rolledBack && failSession.copyFolder == workingFolder && Directory.Exists(workingFolder),
+                "failed rollback recreation keeps the working copy");
+            Check(AutoOptimizeApply.RollbackAll(failSession), "rollback all after restoring the original scene file");
+
+            // Occlusion bake through Compute() inside the copy only (review P1.3).
+            long umbraBefore = UmbraSize();
+            var occSession = AutoOptimizer.Build(budgets, AutoProfile.Balanced, OriginalScenes(scenePath), set, bal2.occlusionProbe);
+            FreshSession(occSession, budgets, set);
+            var occOp = occSession.ops.First(o => o.kind == AutoOpKind.Occlusion);
+            Check(AutoOptimizeApply.Apply(occSession, new List<AutoOp> { occOp }), "apply occlusion preparation+bake");
+            log.AppendLine("info: occlusion applyNote = " + occOp.applyNote);
+            Check(!occOp.prepOnly, "occlusion baked in the copy, not prep-only");
+            EditorSceneManager.OpenScene(occSession.copyScenes[0], OpenSceneMode.Single);
+            long umbraCopy = UmbraSize();
+            string occDisk = Path.Combine(Application.dataPath, occSession.copyFolder.Substring("Assets/".Length));
+            var occFiles = Directory.Exists(occDisk)
+                ? Directory.GetFiles(occDisk, "OcclusionCullingData.asset", SearchOption.AllDirectories) : new string[0];
+            long occFileBytes = occFiles.Length > 0 ? new FileInfo(occFiles[0]).Length : 0;
+            log.AppendLine("info: umbra property=" + umbraCopy + " data asset=" + occFileBytes + "B at " + (occFiles.Length > 0 ? occFiles[0] : "(none)"));
+            Check(umbraCopy > 0 || occFileBytes > 300, "copy carries umbra data (property " + umbraCopy + " B, asset " + occFileBytes + " B)");
+            var occObj = GameObject.Find("Occ_0");
+            bool occFlagged = occObj != null &&
+                (GameObjectUtility.GetStaticEditorFlags(occObj) & (StaticEditorFlags.OccluderStatic | StaticEditorFlags.OccludeeStatic)) != 0;
+            Check(occFlagged, "occlusion flags set in the copy");
+            EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+            Check(UmbraSize() == umbraBefore, "original occlusion data unchanged (" + umbraBefore + ")");
+            CheckHashes(hashes, "originals after occlusion bake");
+            AutoOptimizeApply.RollbackAll(occSession);
+
+            // Unimported foreign folder on disk: never claimed, marker never planted inside it (P2.7).
+            var diskSession = AutoOptimizer.Build(budgets, AutoProfile.Balanced, OriginalScenes(scenePath), set, bal2.occlusionProbe);
+            FreshSession(diskSession, budgets, set);
+            string diskBase = "Assets/SceneAuditOptimized/AutoOptimize-" + diskSession.fingerprint.Substring(0, 8);
+            Directory.CreateDirectory(diskBase);
+            string diskUser = diskBase + "/not-imported.txt";
+            File.WriteAllText(diskUser, "mine");
+            var diskTex = diskSession.ops.First(o => o.kind == AutoOpKind.Textures && o.newFormat < 0);
+            Check(AutoOptimizeApply.Apply(diskSession, new List<AutoOp> { diskTex }), "apply beside an unimported foreign folder");
+            Check(diskSession.copyFolder != diskBase && File.Exists(diskUser) && !File.Exists(diskBase + "/session.json"),
+                "unimported foreign folder untouched, no marker planted");
+            AutoOptimizeApply.RollbackAll(diskSession);
+            Directory.Delete(diskBase, true);
+
             // Export: optimization block only with a session; CSV unchanged.
             var result = SceneAuditor.RunFullAudit(budgets, false);
             string withSession = ReportExporter.ToJson(result, null, null, bal);
@@ -291,8 +444,8 @@ namespace AuditTestsEditor
                 budgets = from.budgets,
                 originalScenes = scenes,
             };
-            clone.fingerprint = AutoOptimizer.ComputeFingerprint(from.budgets, scenes, from.pointsFile);
             clone.ops.AddRange(from.ops);
+            clone.fingerprint = AutoOptimizer.SessionFingerprint(clone);
             return clone;
         }
 
@@ -300,7 +453,9 @@ namespace AuditTestsEditor
         {
             session.budgets = budgets;
             session.pointsFile = set.filePath;
-            session.fingerprint = AutoOptimizer.ComputeFingerprint(budgets, session.originalScenes, set.filePath);
+            // Ops are already built: the print covers the touched assets too. The points snapshot
+            // in the session was populated by Build from the same set.
+            session.fingerprint = AutoOptimizer.SessionFingerprint(session);
         }
 
         static List<Scene> OriginalScenes(string scenePath)
@@ -314,6 +469,16 @@ namespace AuditTestsEditor
                 if (scene.isLoaded && !AutoOptimizer.IsCopyScene(scene.path)) list.Add(scene);
             }
             return list;
+        }
+
+        static long UmbraSize()
+        {
+            var type = Type.GetType("UnityEditor.StaticOcclusionCulling, UnityEditor");
+            if (type == null) return -1;
+            var prop = type.GetProperty("umbraDataSize", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+            if (prop == null) return -1;
+            var value = prop.GetValue(null, null);
+            return value != null ? Convert.ToInt64(value) : -1;
         }
 
         static LightShadows CopyLightShadows(AutoOptimizeSession session)
@@ -399,12 +564,17 @@ namespace AuditTestsEditor
             MeshObject("NearDupObj", cube, new Vector3(4f, 1f, 18f), nearMat);
 
             MeshObject("TexObj", cube, new Vector3(0f, 1f, 22f), AuditTestAssets.Big4096);
+            MeshObject("RawObj", cube, new Vector3(6f, 1f, 22f), AuditTestAssets.Raw);
             MeshObject("StaticClean", cube, new Vector3(0f, 1f, 26f), AuditTestAssets.Plain);
             var scripted = MeshObject("StaticScripted", cube, new Vector3(2f, 1f, 26f), AuditTestAssets.Plain);
             scripted.AddComponent<Mover>();
 
             for (int i = 0; i < 60; i++) MeshObject("Occ_" + i, cube, new Vector3(i * 3f, 1f, 40f), AuditTestAssets.Plain);
             for (int i = 0; i < 10; i++) MeshObject("Merge_" + i, cube, new Vector3(i * 1.5f, 1f, 60f), AuditTestAssets.Plain);
+            Box("MergePhys", new Vector3(30f, 1f, 60f), Vector3.one, AuditTestAssets.Plain, true);
+            var autoProbe = new GameObject("AutoProbe").AddComponent<ReflectionProbe>();
+            autoProbe.transform.position = new Vector3(20f, 3f, 20f);
+            autoProbe.boxProjection = false;
 
             MeshObject("HeavyGen", AuditTestAssets.Grid30k, new Vector3(0f, 3f, 80f), AuditTestAssets.Plain);
             var skinnedGo = new GameObject("SkinnedHeavy");
@@ -480,4 +650,3 @@ namespace AuditTestsEditor
         }
     }
 }
-

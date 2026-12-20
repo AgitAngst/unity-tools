@@ -13,6 +13,7 @@ namespace UnityTools.SceneOptimization
 
         [NonSerialized] AutoOptimizeSession autoSession;
         [NonSerialized] AutoOp autoSelectedOp;
+        [NonSerialized] Vector2 autoPanelScroll;
 
         static string AutoProfilePref
         {
@@ -79,10 +80,11 @@ namespace UnityTools.SceneOptimization
                 var session = AutoOptimizer.Build(budgets, profile, loaded, set, AutoOptimizer.ProbeOcclusionBake());
                 session.hotspots.AddRange(AutoOptimizer.Hotspots(set, budgets));
                 session.pointsFile = set.filePath;
-                session.fingerprint = AutoOptimizer.ComputeFingerprint(budgets, scenePaths, set.filePath);
+                session.fingerprint = AutoOptimizer.SessionFingerprint(session);
                 session.before = MaximaOf(r, set);
                 autoSession = session;
                 autoSelectedOp = session.ops.FirstOrDefault();
+                session.selectedOpId = autoSelectedOp != null ? autoSelectedOp.id : "";
                 Debug.Log("[SceneAudit] Optimization queue: " + session.ops.Count + " operations, " +
                           session.skips.Count + " skipped (" + profile + ").");
                 AutoOptimizeWindow.Show(session, budgets, () => Repaint());
@@ -131,10 +133,11 @@ namespace UnityTools.SceneOptimization
             GUILayout.Label(Strings.Get("ui.auto.panel.title"), EditorStyles.boldLabel, GUILayout.ExpandWidth(false));
             GUILayout.Label("· " + Strings.Get(AutoOptimizer.ProfileKey(session.profile)), EditorStyles.miniLabel);
             GUILayout.FlexibleSpace();
+            var selected = session.Find(session.selectedOpId) ?? autoSelectedOp;
             if (GUILayout.Button(Strings.Get("ui.auto.panel.jump"), EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
-                JumpToWorst(session);
+                JumpToWorst(session, selected);
             if (GUILayout.Button(Strings.Get("ui.auto.panel.isolate"), EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
-                IsolateAutoOp(session, autoSelectedOp);
+                IsolateAutoOp(session, selected);
             if (AutoOptimizeApply.IsolationOpen &&
                 GUILayout.Button(Strings.Get("ui.auto.panel.back"), EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
             {
@@ -156,14 +159,17 @@ namespace UnityTools.SceneOptimization
                 {
                     var before = session.before;
                     var after = session.after;
-                    long bTris = before.hasFrame ? before.frameTris : before.sceneTris;
-                    long aTris = after.hasFrame ? after.frameTris : after.sceneTris;
-                    int bDc = before.hasFrame ? before.frameDrawCalls : (int)before.drawCalls;
-                    int aDc = after.hasFrame ? after.frameDrawCalls : (int)after.drawCalls;
+                    // One metric family on both sides: frame maxima only when both sides have them.
+                    bool frame = before.hasFrame && after.hasFrame;
+                    long bTris = frame ? before.frameTris : before.sceneTris;
+                    long aTris = frame ? after.frameTris : after.sceneTris;
+                    int bDc = frame ? before.frameDrawCalls : (int)before.drawCalls;
+                    int aDc = frame ? after.frameDrawCalls : (int)after.drawCalls;
                     GUILayout.Label(Strings.Format("ui.auto.panel.beforeAfter",
                         FormatNumber(bTris), FormatNumber(aTris), FormatNumber(bDc), FormatNumber(aDc)), wrapMini);
                 }
-                foreach (var id in session.appliedIds.Take(10))
+                autoPanelScroll = EditorGUILayout.BeginScrollView(autoPanelScroll, GUILayout.Height(150f));
+                foreach (var id in session.appliedIds)
                 {
                     var op = session.Find(id);
                     if (op == null) continue;
@@ -172,7 +178,12 @@ namespace UnityTools.SceneOptimization
                     if (op.realizedMB >= 0 || op.realizedDrawCalls >= 0 || op.realizedTris >= 0)
                         line += " · " + Strings.Format("ui.auto.realized",
                             AutoOptimizeWindowGain(op));
-                    GUILayout.Label(line, wrapMini, GUILayout.ExpandWidth(true));
+                    if (GUILayout.Button(line, session.selectedOpId == id ? EditorStyles.boldLabel : EditorStyles.label, GUILayout.ExpandWidth(true)))
+                    {
+                        session.selectedOpId = id;
+                        autoSelectedOp = op;
+                        Repaint();
+                    }
                     if (GUILayout.Button(Strings.Get("ui.auto.panel.rollbackOne"), EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
                     {
                         string rollbackId = id;
@@ -187,6 +198,7 @@ namespace UnityTools.SceneOptimization
                     }
                     EditorGUILayout.EndHorizontal();
                 }
+                EditorGUILayout.EndScrollView();
                 if (GUILayout.Button(Strings.Get("ui.auto.panel.rollbackAll"), EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
                 {
                     EditorApplication.delayCall += () =>
@@ -212,8 +224,44 @@ namespace UnityTools.SceneOptimization
             return Strings.Format("ui.auto.gain", FormatNumber(Math.Round(mb, 1)), FormatNumber(dc), FormatNumber(tris));
         }
 
-        void JumpToWorst(AutoOptimizeSession session)
+        // Worst counted viewpoint for the selected operation: the point whose worst direction
+        // counts the most of this operation's objects (diagnostics of 3.1.x); fallback: top hot spot.
+        void JumpToWorst(AutoOptimizeSession session, AutoOp op)
         {
+            var set = ViewpointSet.Load(session.originalScenes);
+            try
+            {
+                if (op != null && set.points.Any(p => p.Estimated))
+                {
+                    var wanted = new HashSet<string>(op.objectKeys.Select(k =>
+                    {
+                        var parts = k.Split(new[] { '|' }, 2);
+                        return parts.Length == 2 ? parts[1] : k;
+                    }));
+                    Viewpoint best = null;
+                    long bestScore = -1;
+                    foreach (var p in set.points.Where(p => p.Estimated && !set.OutsideZone(p)))
+                    {
+                        var diag = ViewpointEstimator.Diagnostics(p, p.worst, budgets, set.walls);
+                        long score = 0;
+                        foreach (var entry in diag.counted)
+                            foreach (var go in entry.objects)
+                                if (wanted.Contains(AuditContext.PathOf(go.transform)))
+                                    score += entry.tris + entry.drawCalls * 1000L;
+                        if (score > bestScore) { bestScore = score; best = p; }
+                    }
+                    if (best != null && bestScore > 0)
+                    {
+                        var worst = best.Worst;
+                        LookFrom(best.position, worst != null ? worst.yaw : best.yaw, worst != null ? worst.pitch : best.pitch);
+                        return;
+                    }
+                }
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(set);
+            }
             var hot = session.hotspots.FirstOrDefault();
             if (hot == null) return;
             LookFrom(hot.position, hot.yaw, hot.pitch);

@@ -187,6 +187,14 @@ namespace UnityTools.SceneOptimization
         public float yaw;
         public float pitch;
         public ViewDirectionMode dirMode;
+        public ViewpointKind kind;
+        public string objectName = "";
+        public bool wasEstimated;
+        public bool outsideZone;
+        public long maxTris;
+        public int maxDrawCalls;
+        public float worstYaw;
+        public float worstPitch;
     }
 
     // One optimization analysis: the queue, what was skipped, the copy and the before/after maxima.
@@ -213,6 +221,16 @@ namespace UnityTools.SceneOptimization
         public bool hasAfter;
         public bool walls;
         public readonly List<AutoPoint> points = new List<AutoPoint>();
+        // Rollback safety (review P1.2): relPath -> SHA-256 of the copy folder at apply time,
+        // including session.json and every .meta; rollback refuses to delete a changed copy.
+        public readonly Dictionary<string, string> copyManifest = new Dictionary<string, string>();
+        // Lighting applies only with its own confirmation, enforced by Apply itself (review P2.11).
+        public bool lightingConfirmed;
+        // Preview selection shared with the auditor panel (review P2.5).
+        public string selectedOpId = "";
+        // Snapshot of the analysis-time zone/shadows so a profile rebuild keeps the same conditions.
+        public readonly List<ZoneRect> zoneRects = new List<ZoneRect>();
+        public ShadowZone savedShadows = new ShadowZone();
 
         public List<AutoOp> SelectedOps(bool includeLighting)
         {
@@ -279,15 +297,16 @@ namespace UnityTools.SceneOptimization
                    (double)op.gainTris / Math.Max(1, b.sceneTrisWarning);
         }
 
-        // Probe for a programmatic occlusion bake in this editor (spike task 5.1): reflection only,
-        // because no public Bake exists in 2019.4. The recorded result decides prep-only vs bake.
+        // Probe for a programmatic occlusion bake in this editor (spike task 5.1, rechecked after the
+        // 7.3 review): Unity 2019.4 has no Bake method, but StaticOcclusionCulling.Compute() exists
+        // and bakes the loaded scenes — call it only while exclusively copy scenes are loaded.
         public static string ProbeOcclusionBake()
         {
             foreach (var typeName in new[] { "UnityEditor.StaticOcclusionCulling", "UnityEngine.StaticOcclusionCulling" })
             {
                 var type = ReflectionUtil.FindType(typeName);
                 if (type == null) continue;
-                foreach (var methodName in new[] { "Bake", "BakeAllScenes" })
+                foreach (var methodName in new[] { "Compute", "Bake", "BakeAllScenes", "GenerateInBackground" })
                 {
                     var method = ReflectionUtil.FindStaticMethod(type, methodName, Type.EmptyTypes);
                     if (method != null) return "bake-available:" + typeName + "." + methodName + " (0 args)";
@@ -295,6 +314,69 @@ namespace UnityTools.SceneOptimization
                 return "type-found-no-bake:" + typeName;
             }
             return "no-bake-api";
+        }
+
+        // Runs the probed bake inside the copy (callers guarantee only copy scenes are loaded):
+        // invokes Compute, waits for the data, returns the baked size in bytes (0 = nothing baked).
+        // The size is the umbraDataSize property when it reports, else the on-disk
+        // OcclusionCullingData asset Compute wrote next to the copy scene (it imports on save).
+        public static long BakeOcclusionInCopy(string probe, string folder)
+        {
+            if (!BakeAvailable(probe)) return 0;
+            var typeName = probe.Substring("bake-available:".Length).Split('.')[0] + "." +
+                           probe.Substring("bake-available:".Length).Split('.')[1];
+            var type = ReflectionUtil.FindType(typeName);
+            if (type == null) return 0;
+            var methodName = probe.Substring("bake-available:".Length).Split('.')[2].Split(' ')[0];
+            var method = ReflectionUtil.FindStaticMethod(type, methodName, Type.EmptyTypes);
+            if (method == null) return 0;
+            var defaults = ReflectionUtil.FindStaticMethod(type, "SetDefaultOcclusionBakeSettings", Type.EmptyTypes);
+            if (defaults != null)
+            {
+                try { defaults.Invoke(null, null); } catch (Exception) { }
+            }
+            method.Invoke(null, null);
+            var running = type.GetProperty("isRunning", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            var size = type.GetProperty("umbraDataSize", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            // The bake may start asynchronously: wait for data or for a settled not-running state.
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (watch.Elapsed.TotalSeconds < 120)
+            {
+                long current = UmbraOf(size);
+                if (current > 0) return current;
+                long onDisk = OcclusionDataBytes(folder);
+                if (onDisk > 300) return onDisk;
+                bool isRunning = running != null && (bool)running.GetValue(null, null);
+                if (!isRunning && watch.Elapsed.TotalSeconds > 2)
+                {
+                    // Give a just-started background job a chance to appear before giving up.
+                    System.Threading.Thread.Sleep(500);
+                    if (running != null && !(bool)running.GetValue(null, null)) break;
+                }
+                else System.Threading.Thread.Sleep(100);
+            }
+            long finalSize = UmbraOf(size);
+            return finalSize > 0 ? finalSize : OcclusionDataBytes(folder);
+        }
+
+        // Bytes of OcclusionCullingData assets Compute wrote under the copy folder (0 = none).
+        static long OcclusionDataBytes(string folder)
+        {
+            if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder)) return 0;
+            long total = 0;
+            foreach (var file in Directory.GetFiles(folder, "OcclusionCullingData.asset", SearchOption.AllDirectories))
+            {
+                try { total = Math.Max(total, new FileInfo(file).Length); }
+                catch (Exception) { }
+            }
+            return total;
+        }
+
+        static long UmbraOf(PropertyInfo size)
+        {
+            if (size == null) return 0;
+            var value = size.GetValue(null, null);
+            return value != null ? Convert.ToInt64(value) : 0;
         }
 
         public static bool BakeAvailable(string probe)
@@ -306,6 +388,14 @@ namespace UnityTools.SceneOptimization
 
         public static string ComputeFingerprint(VRBudgets budgets, string[] scenePaths, string pointsFile)
         {
+            return ComputeFingerprint(budgets, scenePaths, pointsFile, null);
+        }
+
+        // Budgets are hashed from the file on disk when there is one (a hand edit in the editor is
+        // detected even though the in-memory object did not change); touched assets join the print.
+        public static string ComputeFingerprint(VRBudgets budgets, string[] scenePaths, string pointsFile,
+            IEnumerable<string> assetPaths)
+        {
             using (var sha = SHA256.Create())
             {
                 var parts = new List<string>();
@@ -315,11 +405,26 @@ namespace UnityTools.SceneOptimization
                         parts.Add("scene:" + path);
                         parts.Add(HashFile(path));
                     }
-                parts.Add("budgets:" + JsonUtility.ToJson(budgets ?? new VRBudgets(), true));
+                string budgetsPath = VRBudgets.FilePath;
+                parts.Add("budgets-file:" + HashFile(budgetsPath));
+                if (!File.Exists(budgetsPath))
+                    parts.Add("budgets-object:" + JsonUtility.ToJson(budgets ?? new VRBudgets(), true));
                 parts.Add("points:" + HashFile(pointsFile));
+                if (assetPaths != null)
+                    foreach (var path in assetPaths.Where(p => !string.IsNullOrEmpty(p)).Distinct(StringComparer.Ordinal).OrderBy(p => p, StringComparer.Ordinal))
+                    {
+                        parts.Add("asset:" + path);
+                        parts.Add(HashFile(path));
+                    }
                 var bytes = Encoding.UTF8.GetBytes(string.Join("\n", parts.ToArray()));
                 return Hex(sha.ComputeHash(bytes));
             }
+        }
+
+        public static string SessionFingerprint(AutoOptimizeSession session)
+        {
+            var assets = session != null ? session.ops.SelectMany(o => o.assetPaths) : null;
+            return session == null ? "" : ComputeFingerprint(session.budgets, session.originalScenes, session.pointsFile, assets);
         }
 
         static string HashFile(string path)
@@ -345,7 +450,7 @@ namespace UnityTools.SceneOptimization
         public static bool IsStale(AutoOptimizeSession session)
         {
             if (session == null) return true;
-            var now = ComputeFingerprint(session.budgets, session.originalScenes, session.pointsFile);
+            var now = SessionFingerprint(session);
             return !string.Equals(now, session.fingerprint, StringComparison.Ordinal);
         }
 
@@ -398,9 +503,10 @@ namespace UnityTools.SceneOptimization
             if (set == null || budgets == null) return list;
             var counted = set.points.Where(p => p.Estimated && !set.OutsideZone(p)).ToList();
             if (counted.Count == 0) return list;
-            var culprits = ViewpointEstimator.GlobalCulprits(set, budgets, set.walls);
+            // One ranking metric (draw calls, triangles as the tiebreak) — never a sum of unlike units.
             var ranked = counted
-                .OrderByDescending(p => ViewpointEstimator.MaxDrawCalls(p) + ViewpointEstimator.MaxTris(p) / 1000.0)
+                .OrderByDescending(p => ViewpointEstimator.MaxDrawCalls(p))
+                .ThenByDescending(p => ViewpointEstimator.MaxTris(p))
                 .Take(3)
                 .ToList();
             foreach (var p in ranked)
@@ -416,8 +522,9 @@ namespace UnityTools.SceneOptimization
                 };
                 var causes = CauseKeys(p.Worst);
                 if (causes.Count > 0) hot.causeKey = causes[0];
-                // The top culprit of the set names the source; its marks add a cause when diagnostics gave none.
-                var top = culprits.FirstOrDefault();
+                // This point's own top counted source (per-point diagnostics, not the set-wide culprit).
+                var diag = ViewpointEstimator.Diagnostics(p, p.worst, budgets, set.walls);
+                var top = diag.counted.OrderByDescending(e => e.tris + e.drawCalls).FirstOrDefault();
                 if (top != null)
                 {
                     hot.culpritLabel = top.label;
@@ -449,7 +556,17 @@ namespace UnityTools.SceneOptimization
 
             session.walls = set != null && set.walls;
             if (set != null)
-                foreach (var p in set.points.Where(p => p.Estimated))
+            {
+                session.savedShadows = set.shadows ?? new ShadowZone();
+                foreach (var rect in set.zone ?? new List<ZoneRect>())
+                    session.zoneRects.Add(new ZoneRect
+                    {
+                        center = rect.center,
+                        size = rect.size,
+                        yaw = rect.yaw,
+                        height = rect.height
+                    });
+                foreach (var p in set.points)
                     session.points.Add(new AutoPoint
                     {
                         name = p.Name,
@@ -457,8 +574,17 @@ namespace UnityTools.SceneOptimization
                         hasYaw = p.hasYaw,
                         yaw = p.yaw,
                         pitch = p.pitch,
-                        dirMode = p.dirMode
+                        dirMode = p.dirMode,
+                        kind = p.kind,
+                        objectName = p.objectName,
+                        wasEstimated = p.Estimated,
+                        outsideZone = set.OutsideZone(p),
+                        maxTris = ViewpointEstimator.MaxTris(p),
+                        maxDrawCalls = ViewpointEstimator.MaxDrawCalls(p),
+                        worstYaw = p.Worst != null ? p.Worst.yaw : p.yaw,
+                        worstPitch = p.Worst != null ? p.Worst.pitch : p.pitch
                     });
+            }
             var settings = AutoProfileSettings.Of(profile, budgets, set != null ? set.shadows : null);
             var ctx = new AuditContext(budgets, kept);
             ctx.Collect();
@@ -747,7 +873,7 @@ namespace UnityTools.SceneOptimization
                     {
                         keep.name,
                         string.Join(", ", same.Skip(1).Select(m => m.name).ToArray()),
-                        same.Count - 1
+                        Strings.Count("ui.auto.dupmats.count", same.Count - 1)
                     },
                     gainApprox = true,
                     keepAssetPath = AssetDatabase.GetAssetPath(keep)
@@ -764,12 +890,14 @@ namespace UnityTools.SceneOptimization
             }
         }
 
-        // Exact material equality: shader, render queue, instancing, keywords and every property value.
+        // Exact material equality: the shader asset itself, render queue, instancing, keywords and
+        // every property value at full float precision (no rounding that could merge near-duplicates).
         public static string MaterialSignature(Material material)
         {
             var sb = new StringBuilder();
             var shader = material.shader;
-            sb.Append(shader != null ? shader.name : "-").Append('|').Append(material.renderQueue).Append('|');
+            sb.Append(shader != null ? shader.GetInstanceID().ToString(System.Globalization.CultureInfo.InvariantCulture) : "0");
+            sb.Append('|').Append(material.renderQueue).Append('|');
             sb.Append(material.enableInstancing).Append('|');
             sb.Append(string.Join(",", material.shaderKeywords.OrderBy(k => k, StringComparer.Ordinal).ToArray()));
             sb.Append('|');
@@ -782,25 +910,34 @@ namespace UnityTools.SceneOptimization
                 switch (ShaderUtil.GetPropertyType(shader, i))
                 {
                     case ShaderUtil.ShaderPropertyType.Color:
-                        sb.Append(material.GetColor(name).ToString("F4"));
+                        var color = material.GetColor(name);
+                        sb.Append(F(color.r)).Append(',').Append(F(color.g)).Append(',').Append(F(color.b)).Append(',').Append(F(color.a));
                         break;
                     case ShaderUtil.ShaderPropertyType.Vector:
-                        sb.Append(material.GetVector(name).ToString("F4"));
+                        var vector = material.GetVector(name);
+                        sb.Append(F(vector.x)).Append(',').Append(F(vector.y)).Append(',').Append(F(vector.z)).Append(',').Append(F(vector.w));
                         break;
                     case ShaderUtil.ShaderPropertyType.Float:
                     case ShaderUtil.ShaderPropertyType.Range:
-                        sb.Append(material.GetFloat(name).ToString("F4", System.Globalization.CultureInfo.InvariantCulture));
+                        sb.Append(F(material.GetFloat(name)));
                         break;
                     case ShaderUtil.ShaderPropertyType.TexEnv:
                         var texture = material.GetTexture(name);
                         sb.Append(texture != null ? AssetDatabase.GetAssetPath(texture) + ":" + texture.name : "-");
-                        sb.Append(material.GetTextureScale(name).ToString("F4"));
-                        sb.Append(material.GetTextureOffset(name).ToString("F4"));
+                        var scale = material.GetTextureScale(name);
+                        var offset = material.GetTextureOffset(name);
+                        sb.Append(F(scale.x)).Append(',').Append(F(scale.y)).Append(',');
+                        sb.Append(F(offset.x)).Append(',').Append(F(offset.y));
                         break;
                 }
                 sb.Append(';');
             }
             return sb.ToString();
+        }
+
+        static string F(float value)
+        {
+            return value.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
         }
 
         public static bool MaterialsEqual(Material a, Material b)
@@ -850,23 +987,44 @@ namespace UnityTools.SceneOptimization
                     }
                 }
                 if (resizeGain <= 0 && reformatGain <= 0) continue;
-                bool resize = resizeGain > 0;
-                var op = new AutoOp
+                // Two visible rows for one asset (resize, recompress); the queue total takes the
+                // larger estimate once per conflict key, so nothing is summed twice (tasks 2.2/P2.11).
+                if (resizeGain > 0)
                 {
-                    id = NewId("texture", ++n),
-                    kind = AutoOpKind.Textures,
-                    tier = 1,
-                    titleKey = "ui.auto.op.texture",
-                    titleArgs = new object[] { Path.GetFileName(path), resize ? cap : side, format >= 0 ? Strings.Get("ui.auto.op.textureReformat") : "" },
-                    newMaxSize = resize ? cap : side,
-                    newFormat = format,
-                    // One asset, two promises: the total takes the larger estimate once (task 2.2).
-                    gainMB = Math.Max(resizeGain, reformatGain),
-                    gainApprox = format >= 0
-                };
-                op.assetPaths.Add(path);
-                op.conflictKey = "a|" + path;
-                session.ops.Add(op);
+                    var resizeOp = new AutoOp
+                    {
+                        id = NewId("texture-size", ++n),
+                        kind = AutoOpKind.Textures,
+                        tier = 1,
+                        titleKey = "ui.auto.op.texture",
+                        titleArgs = new object[] { Path.GetFileName(path), cap, "" },
+                        newMaxSize = cap,
+                        newFormat = -1,
+                        gainMB = resizeGain,
+                        gainApprox = false
+                    };
+                    resizeOp.assetPaths.Add(path);
+                    resizeOp.conflictKey = "a|" + path;
+                    session.ops.Add(resizeOp);
+                }
+                if (reformatGain > 0 && format >= 0)
+                {
+                    var formatOp = new AutoOp
+                    {
+                        id = NewId("texture-format", ++n),
+                        kind = AutoOpKind.Textures,
+                        tier = 1,
+                        titleKey = "ui.auto.op.texture",
+                        titleArgs = new object[] { Path.GetFileName(path), side, Strings.Get("ui.auto.op.textureReformat") },
+                        newMaxSize = 0,
+                        newFormat = format,
+                        gainMB = reformatGain,
+                        gainApprox = true
+                    };
+                    formatOp.assetPaths.Add(path);
+                    formatOp.conflictKey = "a|" + path;
+                    session.ops.Add(formatOp);
+                }
             }
         }
 
@@ -979,6 +1137,25 @@ namespace UnityTools.SceneOptimization
                 op.conflictKey = "o|" + AutoOp.KeyOf(mr.gameObject.scene, mr.gameObject);
                 session.ops.Add(op);
             }
+            foreach (var probe in AllOf<ReflectionProbe>(scenes))
+            {
+                if (!AuditContext.IsActive(probe)) continue;
+                if (probe.boxProjection) continue;
+                var op = new AutoOp
+                {
+                    id = NewId("lighting", ++n),
+                    kind = AutoOpKind.Lighting,
+                    tier = 6,
+                    titleKey = "ui.auto.op.lightingProbe",
+                    titleArgs = new object[] { AuditContext.PathOf(probe.transform) },
+                    gainApprox = true,
+                    lightAction = "probeBox",
+                    selected = false
+                };
+                op.AddObject(probe.gameObject.scene, probe.gameObject);
+                op.conflictKey = "o|" + AutoOp.KeyOf(probe.gameObject.scene, probe.gameObject);
+                session.ops.Add(op);
+            }
         }
 
         static void BuildLodGeneration(AuditContext ctx, IList<Scene> scenes, AutoProfileSettings s, AutoOptimizeSession session)
@@ -1004,16 +1181,26 @@ namespace UnityTools.SceneOptimization
                     });
                     continue;
                 }
-                // Preview decimation happens again at apply time on the copy; here only the estimate.
-                var previewScale = Mathf.Max(0.1f, s.decimateShare);
-                long estimated = (long)(tris * previewScale);
+                // Real preview decimation (destroyed after measuring): the preview shows the actual
+                // triangles and bounds the copy will get, not a share formula (review P2.9).
+                var preview = MeshDecimator.Decimate(mesh, s.decimateShare, mesh.name + "-preview");
+                if (preview == null)
+                {
+                    session.skips.Add(new AutoSkip { kind = AutoOpKind.LodGeneration, target = mesh.name, reasonKey = "ui.auto.skip.nothing" });
+                    continue;
+                }
+                long estimated = MeshDecimator.Triangles(preview);
+                string boundsText = FormatFloat(preview.bounds.size.x) + "×" +
+                                    FormatFloat(preview.bounds.size.y) + "×" +
+                                    FormatFloat(preview.bounds.size.z);
+                UnityEngine.Object.DestroyImmediate(preview);
                 var op = new AutoOp
                 {
                     id = NewId("lodgen", ++n),
                     kind = AutoOpKind.LodGeneration,
                     tier = 4,
                     titleKey = "ui.auto.op.lodgen",
-                    titleArgs = new object[] { AuditContext.PathOf(renderer.transform), tris, estimated },
+                    titleArgs = new object[] { AuditContext.PathOf(renderer.transform), tris, estimated, boundsText },
                     gainApprox = true,
                     factor = s.decimateShare,
                     trisBefore = tris,
@@ -1039,18 +1226,22 @@ namespace UnityTools.SceneOptimization
 
         static void BuildMeshMerge(AuditContext ctx, IList<Scene> scenes, AutoProfileSettings s, AutoOptimizeSession session)
         {
-            var groups = new Dictionary<Material, List<MeshRenderer>>();
+            // Grouped per scene as well as per material, so the preview counts match the apply (P2.10).
+            var groups = new Dictionary<string, List<MeshRenderer>>();
+            var groupMaterial = new Dictionary<string, Material>();
             foreach (var renderer in AllOf<MeshRenderer>(scenes))
             {
                 if (!AuditContext.IsActive(renderer)) continue;
                 var materials = renderer.sharedMaterials;
                 if (materials.Length != 1 || materials[0] == null) continue;
                 if (AuditContext.MeshOf(renderer) == null) continue;
+                string key = renderer.gameObject.scene.path + "|" + AssetDatabase.GetAssetPath(materials[0]) + "|" + materials[0].name;
                 List<MeshRenderer> list;
-                if (!groups.TryGetValue(materials[0], out list))
+                if (!groups.TryGetValue(key, out list))
                 {
                     list = new List<MeshRenderer>();
-                    groups[materials[0]] = list;
+                    groups[key] = list;
+                    groupMaterial[key] = materials[0];
                 }
                 list.Add(renderer);
             }
@@ -1060,6 +1251,13 @@ namespace UnityTools.SceneOptimization
                 var mergeable = new List<MeshRenderer>();
                 foreach (var renderer in group.Value)
                 {
+                    // Merging destroys the objects with all their components: anything carrying
+                    // physics (a collider on the object or a child) is left alone, with a reason.
+                    if (renderer.GetComponentInChildren<Collider>(true) != null)
+                    {
+                        session.skips.Add(new AutoSkip { kind = AutoOpKind.MeshMerge, target = AuditContext.PathOf(renderer.transform), reasonKey = "ui.auto.skip.physics" });
+                        continue;
+                    }
                     if (HasNegativeScale(renderer.transform))
                     {
                         session.skips.Add(new AutoSkip { kind = AutoOpKind.MeshMerge, target = AuditContext.PathOf(renderer.transform), reasonKey = "ui.auto.skip.negativeScale" });
@@ -1085,11 +1283,12 @@ namespace UnityTools.SceneOptimization
                     countAfter = 1,
                     gainDrawCalls = mergeable.Count - 1
                 };
-                var matPath = AssetDatabase.GetAssetPath(group.Key);
+                var material = groupMaterial[group.Key];
+                var matPath = AssetDatabase.GetAssetPath(material);
                 if (!string.IsNullOrEmpty(matPath)) op.assetPaths.Add(matPath);
                 var scene = mergeable[0].gameObject.scene;
                 foreach (var r in mergeable) op.AddObject(r.gameObject.scene, r.gameObject);
-                op.conflictKey = "merge|" + scene.path + "|" + (string.IsNullOrEmpty(matPath) ? group.Key.name : matPath);
+                op.conflictKey = "merge|" + scene.path + "|" + (string.IsNullOrEmpty(matPath) ? material.name : matPath);
                 session.ops.Add(op);
             }
         }

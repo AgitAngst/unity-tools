@@ -17,6 +17,8 @@ namespace UnityTools.SceneOptimization
             if (mesh == null) return "nomesh";
             if (mesh.blendShapeCount > 0) return "blendshape";
             if (!mesh.isReadable) return "unreadable";
+            // UV2 carries lightmap data; clustering averages only UV/tangents would corrupt it.
+            if (mesh.uv2 != null && mesh.uv2.Length > 0) return "uv2";
             for (int i = 0; i < mesh.subMeshCount; i++)
                 if (mesh.GetTopology(i) != MeshTopology.Triangles) return "nottriangles";
             return "";
@@ -40,8 +42,10 @@ namespace UnityTools.SceneOptimization
             var positions = mesh.vertices;
             var normals = mesh.normals;
             var uvs = mesh.uv;
+            var tangents = mesh.tangents;
             bool hasNormals = normals != null && normals.Length == positions.Length;
             bool hasUvs = uvs != null && uvs.Length == positions.Length;
+            bool hasTangents = tangents != null && tangents.Length == positions.Length;
 
             long trisBefore = 0, trisAfter = 0;
             for (int s = 0; s < mesh.subMeshCount; s++)
@@ -52,6 +56,7 @@ namespace UnityTools.SceneOptimization
                 var sums = new List<Vector3>();
                 var normalSums = new List<Vector3>();
                 var uvSums = new List<Vector2>();
+                var tangentSums = new List<Vector4>();
                 var counts = new List<int>();
                 var remap = new Dictionary<int, int>();
                 for (int i = 0; i < indices.Length; i++)
@@ -70,11 +75,13 @@ namespace UnityTools.SceneOptimization
                         sums.Add(Vector3.zero);
                         normalSums.Add(Vector3.zero);
                         uvSums.Add(Vector2.zero);
+                        tangentSums.Add(Vector4.zero);
                         counts.Add(0);
                     }
                     sums[slot] += p;
                     if (hasNormals) normalSums[slot] += normals[vi];
                     if (hasUvs) uvSums[slot] += uvs[vi];
+                    if (hasTangents) tangentSums[slot] += tangents[vi];
                     counts[slot]++;
                     remap[vi] = slot;
                 }
@@ -91,6 +98,7 @@ namespace UnityTools.SceneOptimization
                 var blockPos = new Vector3[sums.Count];
                 var blockNormals = hasNormals ? new Vector3[sums.Count] : null;
                 var blockUvs = hasUvs ? new Vector2[sums.Count] : null;
+                var blockTangents = hasTangents ? new Vector4[sums.Count] : null;
                 for (int i = 0; i < sums.Count; i++)
                 {
                     blockPos[i] = sums[i] / counts[i];
@@ -100,11 +108,20 @@ namespace UnityTools.SceneOptimization
                         blockNormals[i] = n.sqrMagnitude > 0f ? n.normalized : Vector3.up;
                     }
                     if (blockUvs != null) blockUvs[i] = uvSums[i] / counts[i];
+                    if (blockTangents != null)
+                    {
+                        var t = tangentSums[i] / counts[i];
+                        var xyz = new Vector3(t.x, t.y, t.z);
+                        blockTangents[i] = xyz.sqrMagnitude > 0f
+                            ? new Vector4(xyz.normalized.x, xyz.normalized.y, xyz.normalized.z, t.w >= 0f ? 1f : -1f)
+                            : new Vector4(1f, 0f, 0f, 1f);
+                    }
                 }
                 var allPos = Append(result.vertices, blockPos);
                 result.vertices = allPos;
                 if (hasNormals) result.normals = Append(result.normals, blockNormals);
                 if (hasUvs) result.uv = Append(result.uv, blockUvs);
+                if (hasTangents) result.tangents = Append(result.tangents, blockTangents);
                 for (int i = 0; i < kept.Count; i++) kept[i] += offset;
                 result.SetIndices(kept.ToArray(), MeshTopology.Triangles, s, false);
             }

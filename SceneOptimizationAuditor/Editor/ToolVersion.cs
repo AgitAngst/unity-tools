@@ -5,7 +5,7 @@ namespace UnityTools.SceneOptimization
     public static class ToolVersion
     {
         public const string Version = "3.2.0";
-        public const int Build = 72;
+        public const int Build = 73;
 
         public static string Full { get { return Version + "." + Build; } }
     }

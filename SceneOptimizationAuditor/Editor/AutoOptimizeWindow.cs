@@ -108,6 +108,7 @@ namespace UnityTools.SceneOptimization
                 Close();
                 EditorApplication.delayCall += () =>
                 {
+                    applySession.lightingConfirmed = lightingConfirmed;
                     bool ok = AutoOptimizeApply.Apply(applySession, applyList);
                     if (!ok)
                     {
@@ -136,23 +137,51 @@ namespace UnityTools.SceneOptimization
                 var scene = SceneManager.GetSceneAt(i);
                 if (scene.isLoaded && !AutoOptimizer.IsCopyScene(scene.path)) scenes.Add(scene);
             }
-            var set = ViewpointSet.Load(session.originalScenes);
+            // The queue is rebuilt against the analysis-time snapshot (points, zone, shadows kept in
+            // the session), not whatever the viewpoint file on disk holds now; the fingerprint is
+            // then recomputed over the current files and the new queue's assets (review P2.8).
+            var diskSet = ViewpointSet.Load(session.originalScenes);
+            var snapshot = ViewpointSet.Load(session.originalScenes);
             try
             {
-                var rebuilt = AutoOptimizer.Build(budgets, session.profile, scenes, set, session.occlusionProbe);
+                snapshot.zone = session.zoneRects.Select(r => new ZoneRect
+                {
+                    center = r.center,
+                    size = r.size,
+                    yaw = r.yaw,
+                    height = r.height
+                }).ToList();
+                snapshot.shadows = session.savedShadows;
+                snapshot.placement.onlyZone = session.zoneRects.Count > 0;
+                snapshot.points = session.points.Select(p => new Viewpoint
+                {
+                    id = Guid.NewGuid().ToString("N"),
+                    kind = p.kind,
+                    number = 1,
+                    objectName = p.objectName ?? "",
+                    position = p.position,
+                    hasYaw = p.hasYaw,
+                    yaw = p.yaw,
+                    pitch = p.pitch,
+                    dirMode = p.dirMode,
+                    worst = p.wasEstimated ? 0 : -1,
+                    directions = p.wasEstimated
+                        ? new List<ViewDirection> { new ViewDirection { yaw = p.worstYaw, pitch = p.worstPitch, hasDiag = true } }
+                        : new List<ViewDirection>()
+                }).ToList();
+                var rebuilt = AutoOptimizer.Build(budgets, session.profile, scenes, snapshot, session.occlusionProbe);
                 session.ops.Clear();
                 session.ops.AddRange(rebuilt.ops);
                 session.skips.Clear();
                 session.skips.AddRange(rebuilt.skips);
                 session.hotspots.Clear();
-                session.hotspots.AddRange(AutoOptimizer.Hotspots(set, budgets));
-                session.points.Clear();
-                session.points.AddRange(rebuilt.points);
-                session.walls = rebuilt.walls;
+                session.hotspots.AddRange(AutoOptimizer.Hotspots(diskSet, budgets));
+                session.fingerprint = AutoOptimizer.SessionFingerprint(session);
             }
             finally
             {
-                UnityEngine.Object.DestroyImmediate(set);
+                UnityEngine.Object.DestroyImmediate(diskSet);
+                UnityEngine.Object.DestroyImmediate(snapshot);
             }
         }
 
@@ -194,6 +223,7 @@ namespace UnityTools.SceneOptimization
             if (GUILayout.Button(title, style, GUILayout.ExpandWidth(true)))
             {
                 selectedOpId = op.id;
+                session.selectedOpId = op.id;
                 Isolate(op);
                 Repaint();
             }
