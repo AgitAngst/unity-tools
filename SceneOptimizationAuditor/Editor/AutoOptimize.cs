@@ -213,6 +213,9 @@ namespace UnityTools.SceneOptimization
         public string failKey = "";
         public string failArg = "";
         public string failedFolder = "";
+        // Folder contents at the moment creation failed (relPath -> SHA-256): the failed-style
+        // folder may be deleted only while it still matches this manifest exactly.
+        public readonly Dictionary<string, string> failedManifest = new Dictionary<string, string>();
         public string[] originalScenes = new string[0];
         public VRBudgets budgets;
         public bool failed;
@@ -498,22 +501,33 @@ namespace UnityTools.SceneOptimization
 
         // Saves the analysis snapshot as the viewpoints file (Apply only, 3.3.0) and switches the
         // session to the ordinary file fingerprint. Returns false when the snapshot is broken.
+        // The localized refusal text for the window; the English original stays in the log.
+        public static string FailText(AutoOptimizeSession session)
+        {
+            if (session == null) return "";
+            return session.failKey.Length > 0 ? Strings.Format(session.failKey, session.failArg) : session.failError;
+        }
+
         public static bool SavePointsSnapshot(AutoOptimizeSession session)
         {
             if (session == null || string.IsNullOrEmpty(session.pointsSnapshot)) return true;
             var set = ViewpointSet.Load(session.originalScenes);
+            bool saved;
             try
             {
                 JsonUtility.FromJsonOverwrite(session.pointsSnapshot, set);
                 set.filePath = session.pointsFile;
-                set.Save();
+                saved = set.TrySave();
             }
             catch (Exception e)
             {
                 Debug.LogError("[SceneAudit] Could not save the analysed viewpoints: " + e.Message);
-                return false;
+                saved = false;
             }
             finally { UnityEngine.Object.DestroyImmediate(set); }
+            // Only a real save clears the snapshot and switches to the file fingerprint; a failed
+            // save keeps both, so Apply can be retried and never claims "points saved" falsely.
+            if (!saved) return false;
             session.pointsSnapshot = "";
             session.fingerprint = SessionFingerprint(session);
             return true;
@@ -524,13 +538,16 @@ namespace UnityTools.SceneOptimization
         public static string DirtyAffectedSceneName(IEnumerable<string> affectedPaths)
         {
             if (affectedPaths == null) return "";
-            var affected = new HashSet<string>(affectedPaths.Where(p => !string.IsNullOrEmpty(p)), StringComparer.OrdinalIgnoreCase);
+            var affected = new HashSet<string>(affectedPaths, StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < UnityEngine.SceneManagement.SceneManager.sceneCount; i++)
             {
                 var scene = UnityEngine.SceneManagement.SceneManager.GetSceneAt(i);
                 if (!scene.IsValid() || !scene.isLoaded) continue;
-                bool touches = affected.Contains(scene.path) ||
-                    (string.IsNullOrEmpty(scene.path) && affected.Count > 0 && IsCopyScene(scene.path));
+                // An untitled scene has no path to match: callers pass "" (or the scene name) to
+                // include it deliberately; an untitled scene nobody asked about never blocks.
+                bool touches = string.IsNullOrEmpty(scene.path)
+                    ? affected.Contains("") || affected.Contains(scene.name)
+                    : affected.Contains(scene.path);
                 if (!touches) continue;
                 if (string.IsNullOrEmpty(scene.path) || scene.isDirty)
                     return string.IsNullOrEmpty(scene.path) ? scene.name : scene.path;

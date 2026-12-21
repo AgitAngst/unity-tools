@@ -405,17 +405,20 @@ namespace UnityTools.SceneOptimization
             return budgets;
         }
 
-        public void Save()
+        public bool Save()
         {
             var backup = StateFile.BackupBroken(FilePath, ref loadBroken);
+            if (backup == null) return false;
             if (backup.Length > 0) brokenBackup = backup;
-            var notes = Validate();
-            if (notes.Count > 0) loadCorrections = notes;
+            loadCorrections = Validate();
             if (StateFile.WriteAtomic(FilePath, JsonUtility.ToJson(this, true)))
             {
                 editsUnsaved = false;
+                loadCorrections.Clear();
                 Debug.Log("[SceneAudit] Budgets saved to " + FilePath);
+                return true;
             }
+            return false;
         }
     }
 }

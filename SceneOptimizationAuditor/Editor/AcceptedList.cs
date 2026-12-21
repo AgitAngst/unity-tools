@@ -54,16 +54,21 @@ namespace UnityTools.SceneOptimization
             return list;
         }
 
-        public void Save()
+        public bool Save()
         {
             var backup = StateFile.BackupBroken(FilePath, ref loadBroken);
+            if (backup == null) return false;
             if (backup.Length > 0) brokenBackup = backup;
             if (entries.Count == 0 && disabledChecks.Count == 0)
             {
-                if (File.Exists(FilePath)) { try { File.Delete(FilePath); } catch (Exception e) { Debug.LogError("[SceneAudit] Could not delete " + FilePath + ": " + e.Message); } }
-                return;
+                if (File.Exists(FilePath))
+                {
+                    try { File.Delete(FilePath); }
+                    catch (Exception e) { Debug.LogError("[SceneAudit] Could not delete " + FilePath + ": " + e.Message); return false; }
+                }
+                return true;
             }
-            StateFile.WriteAtomic(FilePath, JsonUtility.ToJson(this, true));
+            return StateFile.WriteAtomic(FilePath, JsonUtility.ToJson(this, true));
         }
 
         public const string SceneKey = "scene:";

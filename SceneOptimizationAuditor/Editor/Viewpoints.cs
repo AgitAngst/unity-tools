@@ -261,7 +261,13 @@ namespace UnityTools.SceneOptimization
         public bool partialFallback;
         public int partialRunMode = -1;
 
-        // "path=ticks;..." over the scene files as they are now, for the provenance stamp above.
+        // "path=ticks:length:hash;..." over the scene files as they are now, for the provenance
+        // stamp above. Ticks alone are the same stale class fixed for scripts in 9.2 (a file
+        // restored from version control can keep its mtime): length and a content hash join in.
+        // The hash is recomputed per file but cached for two seconds per path, so per-frame stamp
+        // checks stay cheap while a same-stat content rewrite is still caught within the TTL.
+        static readonly Dictionary<string, KeyValuePair<string, DateTime>> stampCache = new Dictionary<string, KeyValuePair<string, DateTime>>();
+
         public static string ScenesStamp(string[] scenePaths)
         {
             if (scenePaths == null) return "";
@@ -270,11 +276,54 @@ namespace UnityTools.SceneOptimization
             {
                 string p = string.IsNullOrEmpty(path) ? "untitled" : path.Replace('\\', '/');
                 long ticks = 0;
-                try { if (File.Exists(p)) ticks = File.GetLastWriteTimeUtc(p).Ticks; } catch (Exception) { }
-                parts.Add(p + "=" + ticks.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                long length = 0;
+                try
+                {
+                    if (!string.IsNullOrEmpty(path) && File.Exists(p))
+                    {
+                        ticks = File.GetLastWriteTimeUtc(p).Ticks;
+                        length = new FileInfo(p).Length;
+                    }
+                }
+                catch (Exception) { }
+                var cacheKey = p + "|" + ticks.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+                               "|" + length.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                var now = DateTime.UtcNow;
+                KeyValuePair<string, DateTime> cached;
+                string part;
+                if (stampCache.TryGetValue(p, out cached) && cached.Key.StartsWith(cacheKey + ":", StringComparison.Ordinal) && now < cached.Value)
+                    part = cached.Key;
+                else
+                {
+                    part = cacheKey + ":" + SceneFileHash(p, length);
+                    stampCache[p] = new KeyValuePair<string, DateTime>(part, now.AddSeconds(2));
+                }
+                parts.Add(part);
             }
             parts.Sort(StringComparer.Ordinal);
             return string.Join(";", parts.ToArray());
+        }
+
+        static string SceneFileHash(string path, long length)
+        {
+            if (length == 0) return "empty";
+            try
+            {
+                unchecked
+                {
+                    uint h = 2166136261u;
+                    using (var stream = File.OpenRead(path))
+                    {
+                        var buffer = new byte[8192];
+                        int read;
+                        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                            for (int i = 0; i < read; i++)
+                                h = (h ^ buffer[i]) * 16777619u;
+                    }
+                    return h.ToString("x8");
+                }
+            }
+            catch (Exception) { return "unreadable"; }
         }
         // Last tour in Play Mode (ViewpointTour).
         public TourMeasure tour = new TourMeasure();
@@ -287,6 +336,7 @@ namespace UnityTools.SceneOptimization
         public int zoneSelected = -1;
 
         [NonSerialized] public string filePath = "";
+        [NonSerialized] public string brokenBackup = "";
         // The file on disk could not be read: the next Save backs it up as .broken-<date> instead of overwriting it silently.
         [NonSerialized] public bool loadBroken;
 
@@ -348,7 +398,14 @@ namespace UnityTools.SceneOptimization
         // read on load is backed up first, so broken JSON is never silently overwritten.
         public void Save()
         {
-            if (string.IsNullOrEmpty(filePath)) return;
+            TrySave();
+        }
+
+        // The atomic save with an honest result: false keeps the previous file (and a broken
+        // original is backed up first — a failed backup aborts instead of overwriting it).
+        public bool TrySave()
+        {
+            if (string.IsNullOrEmpty(filePath)) return false;
             var tmp = filePath + ".tmp";
             try
             {
@@ -358,16 +415,20 @@ namespace UnityTools.SceneOptimization
                 {
                     var backup = BrokenBackupPath(filePath);
                     File.Copy(filePath, backup, false);
+                    brokenBackup = backup;
                     Debug.LogWarning("[SceneAudit] The unreadable viewpoint file was kept as " + backup + " before saving.");
                     loadBroken = false;
                 }
                 if (File.Exists(filePath)) File.Replace(tmp, filePath, null);
                 else File.Move(tmp, filePath);
+                return true;
             }
             catch (Exception e)
             {
                 Debug.LogError("[SceneAudit] Could not save viewpoints to " + filePath + ": " + e.Message + " The previous file was kept.");
+                if (loadBroken) { /* backup failed above, or copy threw: stay broken-marked */ }
                 try { if (File.Exists(tmp)) File.Delete(tmp); } catch (Exception) { }
+                return false;
             }
         }
 

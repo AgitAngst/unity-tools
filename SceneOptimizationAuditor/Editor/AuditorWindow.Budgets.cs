@@ -105,11 +105,10 @@ namespace UnityTools.SceneOptimization
         {
             // Corrections named on load and the unsaved mark (3.3.0); edits are kept in the window
             // state so a script reload brings them back still marked unsaved.
+            // Load corrections stay visible until the next successful Save (Save revalidates and
+            // clears them) — clearing them here would erase the text within the same OnGUI pass.
             if (budgets.loadCorrections != null && budgets.loadCorrections.Count > 0)
-            {
                 GUILayout.Label(Strings.Format("ui.budgets.corrected", string.Join(", ", budgets.loadCorrections.ToArray())), wrapMini);
-                budgets.loadCorrections.Clear();
-            }
             bool unsavedNow = budgetsSavedJson.Length > 0 && JsonUtility.ToJson(budgets, true) != budgetsSavedJson;
             budgets.editsUnsaved = unsavedNow;
             budgetsKeptUnsaved = unsavedNow;
@@ -160,17 +159,23 @@ namespace UnityTools.SceneOptimization
                 budgets = VRBudgets.DefaultsFor(budgets.targetGpu, budgets.targetHeadset, budgets.refreshRate, budgets.renderScale);
             if (GUILayout.Button(Strings.Get("ui.budgets.save"), GUILayout.Width(130f)))
             {
-                try
+                bool saved;
+                try { saved = budgets.Save(); }
+                catch (System.Exception e)
                 {
-                    budgets.Save();
+                    saved = false;
+                    Debug.LogError("[SceneAudit] Could not save budgets: " + e.Message);
+                }
+                if (saved)
+                {
                     budgetsSavedJson = JsonUtility.ToJson(budgets, true);
                     budgetsKeptJson = budgetsSavedJson;
                     budgetsKeptUnsaved = false;
                 }
-                catch (System.Exception e)
+                else
                 {
-                    Debug.LogError("[SceneAudit] Could not save budgets: " + e.Message);
-                    EditorUtility.DisplayDialog(Strings.Get("ui.budgets"), Strings.Format("ui.budgets.saveError", e.Message), Strings.Get("ui.fix.ok"));
+                    EditorUtility.DisplayDialog(Strings.Get("ui.budgets"),
+                        Strings.Format("ui.budgets.saveError", VRBudgets.FilePath), Strings.Get("ui.fix.ok"));
                 }
             }
             EditorGUILayout.EndHorizontal();

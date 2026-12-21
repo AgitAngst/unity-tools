@@ -150,14 +150,15 @@ namespace UnityTools.SceneOptimization
             return history;
         }
 
-        public void Save(string path)
+        public bool Save(string path)
         {
             // The history this object was loaded from may be a different file than the save target
             // (Record loads FileFor(...)); the broken backup applies to the file actually overwritten.
             var backup = StateFile.BackupBroken(path, ref loadBroken);
+            if (backup == null) return false;
             if (backup.Length > 0) brokenBackup = backup;
             sourcePath = path;
-            StateFile.WriteAtomic(path, JsonUtility.ToJson(this, true));
+            return StateFile.WriteAtomic(path, JsonUtility.ToJson(this, true));
         }
 
         // Adds the run to the history of its scenes and returns the point. Every run is a point (owner, 27.10.2026: runs of

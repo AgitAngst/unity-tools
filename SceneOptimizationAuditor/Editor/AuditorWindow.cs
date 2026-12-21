@@ -231,22 +231,27 @@ namespace UnityTools.SceneOptimization
 
         void DrawStateBanners()
         {
-            string broken = "";
+            // Every broken state file gets its own banner line (3.3.0 review): budgets, accepted
+            // problems and the loaded history are independent files and fail independently.
+            var broken = new List<string>();
             if (budgets != null && (budgets.loadBroken || budgets.brokenBackup.Length > 0))
-                broken = budgets.brokenBackup.Length > 0 ? budgets.brokenBackup : VRBudgets.FilePath;
-            else if (acceptedList != null && (acceptedList.loadBroken || acceptedList.brokenBackup.Length > 0))
-                broken = acceptedList.brokenBackup.Length > 0 ? acceptedList.brokenBackup : AcceptedList.FilePath;
-            else if (history != null && (history.loadBroken || history.brokenBackup.Length > 0))
-                broken = history.brokenBackup.Length > 0 ? history.brokenBackup : history.sourcePath;
-            if (broken.Length == 0) return;
-            EditorGUILayout.BeginHorizontal();
-            GUILayout.Space(8f);
-            EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
-            if (warnIcon != null) GUILayout.Label(warnIcon, GUILayout.Width(18f), GUILayout.Height(18f));
-            GUILayout.Label(Strings.Format("ui.state.broken", broken), wrapMini);
-            EditorGUILayout.EndHorizontal();
-            GUILayout.Space(8f);
-            EditorGUILayout.EndHorizontal();
+                broken.Add(budgets.brokenBackup.Length > 0 ? budgets.brokenBackup : VRBudgets.FilePath);
+            if (acceptedList != null && (acceptedList.loadBroken || acceptedList.brokenBackup.Length > 0))
+                broken.Add(acceptedList.brokenBackup.Length > 0 ? acceptedList.brokenBackup : AcceptedList.FilePath);
+            if (history != null && (history.loadBroken || history.brokenBackup.Length > 0))
+                broken.Add(history.brokenBackup.Length > 0 ? history.brokenBackup : history.sourcePath);
+            foreach (var path in broken)
+            {
+                if (path.Length == 0) continue;
+                EditorGUILayout.BeginHorizontal();
+                GUILayout.Space(8f);
+                EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
+                if (warnIcon != null) GUILayout.Label(warnIcon, GUILayout.Width(18f), GUILayout.Height(18f));
+                GUILayout.Label(Strings.Format("ui.state.broken", path), wrapMini);
+                EditorGUILayout.EndHorizontal();
+                GUILayout.Space(8f);
+                EditorGUILayout.EndHorizontal();
+            }
         }
 
         [NonSerialized] bool reloadNoticeChecked;

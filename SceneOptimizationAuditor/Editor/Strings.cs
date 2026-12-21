@@ -59,7 +59,7 @@ namespace UnityTools.SceneOptimization
             catch (FormatException e)
             {
                 Debug.LogError("[SceneAudit] Bad string format for key '" + key + "': " + e.Message);
-                return text.Replace("{0}", "").Replace("{1}", "").Replace("{2}", "").Replace("{3}", "");
+                return StripPlaceholders(text);
             }
         }
 
@@ -68,6 +68,23 @@ namespace UnityTools.SceneOptimization
         public static string SeverityName(Severity severity) { return Get("sev." + severity); }
 
         static void Add(string key, string en, string ru) { table[key] = new[] { en, ru }; }
+
+        // Any "{digits}" left after a failed format goes, whatever the index (4.4).
+        static string StripPlaceholders(string text)
+        {
+            var sb = new System.Text.StringBuilder(text.Length);
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (text[i] == '{')
+                {
+                    int j = i + 1;
+                    while (j < text.Length && char.IsDigit(text[j])) j++;
+                    if (j > i + 1 && j < text.Length && text[j] == '}') { i = j; continue; }
+                }
+                sb.Append(text[i]);
+            }
+            return sb.ToString();
+        }
 
         static Strings()
         {
@@ -113,8 +130,13 @@ namespace UnityTools.SceneOptimization
                 form = ones == 1 && tens != 11 ? 0 : ones >= 2 && ones <= 4 && (tens < 12 || tens > 14) ? 1 : 2;
             }
             else form = n == 1 ? 0 : forms.Length - 1;
-            try { return string.Format(CultureInfo.InvariantCulture, forms[Math.Min(form, forms.Length - 1)], n); }
-            catch (FormatException e) { Debug.LogError("[SceneAudit] Bad string format for key '" + key + "': " + e.Message); return forms[Math.Min(form, forms.Length - 1)]; }
+            var formText = forms[Math.Min(form, forms.Length - 1)];
+            try { return string.Format(CultureInfo.InvariantCulture, formText, n); }
+            catch (FormatException e)
+            {
+                Debug.LogError("[SceneAudit] Bad string format for key '" + key + "': " + e.Message);
+                return StripPlaceholders(formText);
+            }
         }
     }
 }

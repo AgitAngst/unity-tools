@@ -198,7 +198,21 @@ namespace UnityTools.SceneOptimization
         // selects the object of the row.
         void OpenSceneOf(string scenePath, string objectPath)
         {
-            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
+            if (AuditScope.IsLoaded(scenePath))
+            {
+                if (result != null && result.parts != null) Show(AuditScope.Refresh(result, budgets), true);
+                SelectByPath(scenePath, objectPath);
+                return;
+            }
+            // Opening Single-mode closes every loaded scene: a dirty or untitled one refuses by
+            // name before anything is opened or closed, and is never saved behind the user's back.
+            string dirty = AutoOptimizeApply.FirstDirtyLoadedSceneName();
+            if (dirty.Length > 0)
+            {
+                EditorUtility.DisplayDialog(Strings.Get("ui.title"),
+                    Strings.Format("ui.scope.dirtyScene", dirty), Strings.Get("ui.fix.ok"));
+                return;
+            }
             EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
             if (result != null && result.parts != null) Show(AuditScope.Refresh(result, budgets), true);
             SelectByPath(scenePath, objectPath);

@@ -19,7 +19,9 @@ namespace UnityTools.SceneOptimization
             return backup;
         }
 
-        // Backs up an unreadable original once; returns the backup path or "".
+        // Backs up an unreadable original once. Returns the backup path, "" when there is nothing
+        // to back up, or null when the backup FAILED — callers must then abort the save instead of
+        // overwriting the unreadable original (loadBroken stays set for the next attempt).
         public static string BackupBroken(string path, ref bool loadBroken)
         {
             if (!loadBroken || !File.Exists(path)) { loadBroken = false; return ""; }
@@ -33,8 +35,8 @@ namespace UnityTools.SceneOptimization
             }
             catch (Exception e)
             {
-                Debug.LogError("[SceneAudit] Could not keep a .broken copy of " + path + ": " + e.Message);
-                return "";
+                Debug.LogError("[SceneAudit] Could not keep a .broken copy of " + path + ": " + e.Message + " The save was aborted; the unreadable file was kept.");
+                return null;
             }
         }
 

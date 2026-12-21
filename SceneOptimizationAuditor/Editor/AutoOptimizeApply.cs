@@ -36,8 +36,10 @@ namespace UnityTools.SceneOptimization
                 session.failKey = "ui.auto.fail.stale";
                 return false;
             }
-            // Only the session's own scenes block (3.3.0): an unrelated dirty scene never refuses.
-            string dirtyName = AutoOptimizer.DirtyAffectedSceneName(session.originalScenes);
+            // Only the session's own scenes block (3.3.0): originals and an already-applied copy.
+            var affected = new List<string>(session.originalScenes ?? new string[0]);
+            if (session.copyScenes != null) affected.AddRange(session.copyScenes);
+            string dirtyName = AutoOptimizer.DirtyAffectedSceneName(affected);
             if (dirtyName.Length > 0)
             {
                 session.failError = "Unsaved changes in an affected scene: " + dirtyName;
@@ -46,6 +48,14 @@ namespace UnityTools.SceneOptimization
                 return false;
             }
             if (ops == null || ops.Count == 0) return false;
+            // Lighting is enforced here, not only in the preview UI (review P2.11) — and before
+            // anything is written: a lighting refusal must not save the viewpoints file either.
+            if (ops.Any(o => o.Lighting) && !session.lightingConfirmed)
+            {
+                session.failError = "Lighting changes require their own confirmation in the preview.";
+                session.failKey = "ui.auto.fail.lighting";
+                return false;
+            }
             // The analysed viewpoints are saved only now, by this explicit Apply (3.3.0 D1);
             // before this line a stale plan has created no copy and written no points file.
             if (!AutoOptimizer.SavePointsSnapshot(session))
@@ -54,14 +64,6 @@ namespace UnityTools.SceneOptimization
                 session.failError = "Could not save the analysed viewpoints file.";
                 session.failKey = "ui.auto.fail.createCopy";
                 session.failArg = session.pointsFile;
-                return false;
-            }
-            if (ops == null || ops.Count == 0) return false;
-            // Lighting is enforced here, not only in the preview UI (review P2.11).
-            if (ops.Any(o => o.Lighting) && !session.lightingConfirmed)
-            {
-                session.failError = "Lighting changes require their own confirmation in the preview.";
-                session.failKey = "ui.auto.fail.lighting";
                 return false;
             }
 
@@ -81,6 +83,7 @@ namespace UnityTools.SceneOptimization
 
             session.copyFolder = folder;
             session.failedFolder = "";
+            session.failedManifest.Clear();
             session.failKey = "";
             session.copyScenes = copyScenes;
             session.assetCopies.Clear();
@@ -155,6 +158,8 @@ namespace UnityTools.SceneOptimization
                 if (!CanDeleteCopy(folder, session, out problem))
                 {
                     session.failError = problem;
+                    session.failKey = "ui.auto.fail.deleteRefused";
+                    session.failArg = folder;
                     Debug.LogError("[SceneAudit] " + problem);
                     return false;
                 }
@@ -280,14 +285,52 @@ namespace UnityTools.SceneOptimization
             return !Directory.Exists(folder);
         }
 
-        // Deletes exactly the failed copy folder, and only when it still carries our marker (3.3.0).
+        // Deletes exactly the failed copy folder — only with this session's marker AND while its
+        // contents still match the failure-time manifest exactly. Anything added or changed since
+        // the failure (the user's own files) refuses the delete; remove those by hand instead.
         public static bool DeleteFailedFolder(AutoOptimizeSession session)
         {
             string folder = session != null ? session.failedFolder : "";
             if (string.IsNullOrEmpty(folder)) return false;
-            if (!FolderIsOurs(folder, session))
+            if (!Directory.Exists(folder))
             {
-                session.failError = "Refusing to delete " + folder + ": it does not carry this session's marker.";
+                session.failedFolder = "";
+                session.failedManifest.Clear();
+                session.failed = false;
+                session.failKey = "";
+                return true;
+            }
+            string problem = "";
+            if (!FolderIsOurs(folder, session))
+                problem = "it does not carry this session's marker";
+            else if (session.failedManifest.Count == 0)
+                problem = "there is no failure-time contents record for this session";
+            else
+            {
+                var now = ManifestOf(folder);
+                foreach (var pair in now)
+                {
+                    string expected;
+                    if (!session.failedManifest.TryGetValue(pair.Key, out expected))
+                    {
+                        problem = "it contains a file that is not part of the failed copy (" + pair.Key + ")";
+                        break;
+                    }
+                    if (!string.Equals(expected, pair.Value, StringComparison.Ordinal))
+                    {
+                        problem = pair.Key + " changed since the creation failed";
+                        break;
+                    }
+                }
+                if (problem.Length == 0 && now.Count != session.failedManifest.Count)
+                    problem = "files of the failed copy were removed";
+            }
+            if (problem.Length > 0)
+            {
+                session.failError = "Refusing to delete " + folder + ": " + problem + ".";
+                session.failKey = "ui.auto.fail.deleteRefused";
+                session.failArg = folder;
+                Debug.LogError("[SceneAudit] " + session.failError);
                 return false;
             }
             if (!DeleteCopyFolder(folder))
@@ -298,6 +341,7 @@ namespace UnityTools.SceneOptimization
                 return false;
             }
             session.failedFolder = "";
+            session.failedManifest.Clear();
             session.failed = false;
             session.failKey = "";
             return true;
@@ -419,6 +463,11 @@ namespace UnityTools.SceneOptimization
                 session.failKey = "ui.auto.fail.createCopy";
                 session.failArg = e.Message;
                 try { WriteMarker(folder, session, "failed", e.Message); } catch (Exception) { }
+                // Failure-time manifest: DeleteFailedFolder may delete only this exact content.
+                session.failedManifest.Clear();
+                try { AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport); } catch (Exception) { }
+                if (Directory.Exists(folder))
+                    foreach (var pair in ManifestOf(folder)) session.failedManifest[pair.Key] = pair.Value;
                 Debug.LogError("[SceneAudit] Optimization copy failed: " + e.Message + " The copy folder " + folder + " is marked failed; originals are untouched.");
                 return false;
             }
@@ -450,10 +499,31 @@ namespace UnityTools.SceneOptimization
         static SceneSetup[] isolationSetup;
 
         // Opens the session copy for isolation (task 6.2); CloseCopy restores the user's setup.
+        // The first loaded dirty or untitled scene by name/path, or "" — such a scene must never
+        // be closed by a Single-mode open without an explicit refusal first.
+        public static string FirstDirtyLoadedSceneName()
+        {
+            foreach (var scene in LoadedScenes())
+                if (scene.isDirty || string.IsNullOrEmpty(scene.path))
+                    return string.IsNullOrEmpty(scene.path) ? scene.name : scene.path;
+            return "";
+        }
+
         public static bool OpenCopy(AutoOptimizeSession session)
         {
             if (session == null || session.copyScenes.Length == 0) return false;
             if (LoadedScenes().Any(s => session.copyScenes.Contains(s.path))) return true;
+            // Isolation opens the copy Single-mode, closing everything loaded: a dirty or untitled
+            // scene anywhere would be closed — refuse by name before touching the setup.
+            string dirty = FirstDirtyLoadedSceneName();
+            if (dirty.Length > 0)
+            {
+                session.failed = true;
+                session.failError = "Unsaved changes in an affected scene: " + dirty;
+                session.failKey = "ui.auto.fail.dirtyScene";
+                session.failArg = dirty;
+                return false;
+            }
             isolationSetup = EditorSceneManager.GetSceneManagerSetup();
             OpenCopies(session.copyScenes);
             return true;

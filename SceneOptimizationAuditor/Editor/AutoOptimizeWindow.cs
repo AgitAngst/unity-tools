@@ -152,7 +152,7 @@ namespace UnityTools.SceneOptimization
                     {
                         string text = AutoOptimizer.IsStale(applySession)
                             ? Strings.Get("ui.auto.stale")
-                            : applySession.failError;
+                            : AutoOptimizer.FailText(applySession);
                         EditorUtility.DisplayDialog(Strings.Get("ui.auto.title"), text, Strings.Get("ui.fix.ok"));
                     }
                     else
@@ -214,7 +214,9 @@ namespace UnityTools.SceneOptimization
                 session.skips.AddRange(rebuilt.skips);
                 session.hotspots.Clear();
                 session.hotspots.AddRange(AutoOptimizer.Hotspots(diskSet, budgets));
-                session.fingerprint = AutoOptimizer.SessionFingerprint(session);
+                // The snapshot is still unsaved while previewing: the fingerprint stays the
+                // snapshot one, or IsStaleSnapshot could never match again after a rebuild.
+                session.fingerprint = AutoOptimizer.SnapshotFingerprint(session);
             }
             finally
             {

@@ -20,10 +20,11 @@ namespace UnityTools.SceneOptimization
         // a file restored from version control can keep its old mtime with new contents (9.2).
         static readonly Dictionary<string, KeyValuePair<string, string[]>> cache = new Dictionary<string, KeyValuePair<string, string[]>>();
 
-        // What the source assigns: TargetFrameRate, VSyncCount or nothing; comments do not count.
+        // What the source assigns: TargetFrameRate, VSyncCount or nothing; comments and string or
+        // char literals do not count (an assignment text inside a literal is data, not code).
         public static string[] Assigned(string source)
         {
-            var code = Comments.Replace(source ?? "", " ");
+            var code = StripNonCode(source ?? "");
             var found = new List<string>();
             if (SetsTarget.IsMatch(code)) found.Add(TargetFrameRate);
             if (SetsVSync.IsMatch(code)) found.Add(VSyncCount);
@@ -52,6 +53,65 @@ namespace UnityTools.SceneOptimization
                 if (assigned.Length > 0) result.Add(new KeyValuePair<string, string[]>(file, assigned));
             }
             return result;
+        }
+
+        // One pass replacing comments and literals with spaces, so a pattern inside a comment, a
+        // regular or verbatim string, an interpolated string or a char literal never matches.
+        // Interpolated holes { ... } keep their code: they are real code again in C#.
+        static string StripNonCode(string source)
+        {
+            var sb = new System.Text.StringBuilder(source.Length);
+            int i = 0;
+            while (i < source.Length)
+            {
+                char c = source[i];
+                if (c == '/' && i + 1 < source.Length && source[i + 1] == '/')
+                {
+                    while (i < source.Length && source[i] != '\n') { sb.Append(' '); i++; }
+                }
+                else if (c == '/' && i + 1 < source.Length && source[i + 1] == '*')
+                {
+                    sb.Append("  "); i += 2;
+                    while (i < source.Length && !(source[i] == '*' && i + 1 < source.Length && source[i + 1] == '/')) { sb.Append(source[i] == '\n' ? '\n' : ' '); i++; }
+                    if (i < source.Length) { sb.Append("  "); i += 2; }
+                }
+                else if (c == '@' && i + 1 < source.Length && source[i + 1] == '"')
+                {
+                    sb.Append("  "); i += 2;
+                    while (i < source.Length)
+                    {
+                        if (source[i] == '"')
+                        {
+                            if (i + 1 < source.Length && source[i + 1] == '"') { sb.Append("  "); i += 2; continue; }
+                            sb.Append(' '); i++; break;
+                        }
+                        sb.Append(source[i] == '\n' ? '\n' : ' '); i++;
+                    }
+                }
+                else if (c == '"' || (c == '$' && i + 1 < source.Length && source[i + 1] == '"'))
+                {
+                    if (c == '$') { sb.Append(' '); i++; }
+                    sb.Append(' '); i++;
+                    while (i < source.Length)
+                    {
+                        if (source[i] == '\\' && i + 1 < source.Length) { sb.Append("  "); i += 2; continue; }
+                        if (source[i] == '"') { sb.Append(' '); i++; break; }
+                        sb.Append(source[i] == '\n' ? '\n' : ' '); i++;
+                    }
+                }
+                else if (c == '\'')
+                {
+                    sb.Append(' '); i++;
+                    while (i < source.Length && source[i] != '\'')
+                    {
+                        if (source[i] == '\\' && i + 1 < source.Length) { sb.Append("  "); i += 2; continue; }
+                        sb.Append(' '); i++;
+                    }
+                    if (i < source.Length) { sb.Append(' '); i++; }
+                }
+                else { sb.Append(c); i++; }
+            }
+            return sb.ToString();
         }
 
         static string HashOf(string text)

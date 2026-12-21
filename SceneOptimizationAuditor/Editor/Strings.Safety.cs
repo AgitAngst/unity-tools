@@ -29,6 +29,10 @@ namespace UnityTools.SceneOptimization
             Add("ui.auto.fail.dirty", "Unsaved or untitled scenes: save every scene before applying.", "Несохранённые или безымянные сцены: сохраните все сцены перед применением.");
             Add("ui.auto.fail.lighting", "Lighting changes require their own confirmation in the preview.", "Изменения освещения требуют отдельного подтверждения в предпросмотре.");
             Add("ui.auto.fail.rollbackDirty", "Unsaved changes in an affected scene (original or copy): save or discard them before rolling back.", "Несохранённые изменения в затронутой сцене (исходной или копии): сохраните или отмените их перед откатом.");
+            Add("ui.auto.fail.deleteRefused", "Refusing to delete {0}: it is not verified as this session's untouched failed copy. Delete it manually in the Project window if you mean to discard it.", "Отказ удалять {0}: это не проверенная неудавшаяся копия этой сессии в неизменном виде. Удалите вручную в окне Project, если хотите от неё избавиться.");
+            Add("ui.auto.deleteFailed.ask", "Delete the failed copy folder {0}? Only the verified failed copy is removed.", "Удалить неудавшуюся папку копии {0}? Будет удалена только проверенная неудавшаяся копия.");
+            Add("ui.auto.failedDeleted", "Failed copy deleted: {0}", "Неудавшаяся копия удалена: {0}");
+            Add("ui.scope.dirtyScene", "Unsaved changes in the scene \u201c{0}\u201d: save or discard them before opening another scene.", "Несохранённые изменения в сцене \u00ab{0}\u00bb: сохраните или отмените их, прежде чем открывать другую сцену.");
             Add("ui.auto.fail.deleteCopy", "Could not delete the optimization copy {0}; delete it manually under Assets/SceneAuditOptimized.", "Не удалось удалить копию оптимизации {0}; удалите её вручную в Assets/SceneAuditOptimized.");
             Add("ui.auto.fail.createCopy", "Creating the optimization copy failed: {0}", "Создание копии оптимизации не удалось: {0}");
             Add("ui.auto.failedFolder", "The failed copy was left at {0}.", "Неудавшаяся копия осталась в {0}.");

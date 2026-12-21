@@ -164,9 +164,7 @@ namespace UnityTools.SceneOptimization
 
             if (session.failed)
             {
-                string failedText = session.failKey.Length > 0
-                    ? Strings.Format(session.failKey, session.failArg)
-                    : session.failError;
+                string failedText = AutoOptimizer.FailText(session);
                 GUILayout.Label(Strings.Format("ui.auto.panel.failed", failedText), wrapMini);
             }
             if (session.failedFolder.Length > 0)
@@ -178,8 +176,15 @@ namespace UnityTools.SceneOptimization
                     string folder = session.failedFolder;
                     EditorApplication.delayCall += () =>
                     {
-                        if (AutoOptimizeApply.DeleteFailedFolder(session))
-                            ShowNotification(new GUIContent(Strings.Format("ui.auto.fail.deleteCopy", folder)));
+                        if (EditorUtility.DisplayDialog(Strings.Get("ui.auto.title"),
+                                Strings.Format("ui.auto.deleteFailed.ask", folder),
+                                Strings.Get("ui.auto.deleteFailedFolder"), Strings.Get("ui.fix.cancel")))
+                        {
+                            if (AutoOptimizeApply.DeleteFailedFolder(session))
+                                ShowNotification(new GUIContent(Strings.Format("ui.auto.failedDeleted", folder)));
+                            else
+                                EditorUtility.DisplayDialog(Strings.Get("ui.auto.title"), AutoOptimizer.FailText(session), Strings.Get("ui.fix.ok"));
+                        }
                         Repaint();
                     };
                 }
@@ -229,9 +234,7 @@ namespace UnityTools.SceneOptimization
                             if (AutoOptimizeApply.RollbackOne(session, rollbackId))
                                 ShowNotification(new GUIContent(Strings.Format("ui.auto.rollbackNote", 1)));
                             else if (session.failError.Length > 0)
-                                EditorUtility.DisplayDialog(Strings.Get("ui.auto.title"),
-                                    session.failKey.Length > 0 ? Strings.Format(session.failKey, session.failArg) : session.failError,
-                                    Strings.Get("ui.fix.ok"));
+                                EditorUtility.DisplayDialog(Strings.Get("ui.auto.title"), AutoOptimizer.FailText(session), Strings.Get("ui.fix.ok"));
                             Repaint();
                         };
                     }
@@ -317,7 +320,11 @@ namespace UnityTools.SceneOptimization
             bool applied = session.appliedIds.Contains(op.id) && session.copyScenes.Length > 0;
             if (applied)
             {
-                AutoOptimizeApply.OpenCopy(session);
+                if (!AutoOptimizeApply.OpenCopy(session))
+                {
+                    EditorUtility.DisplayDialog(Strings.Get("ui.auto.title"), AutoOptimizer.FailText(session), Strings.Get("ui.fix.ok"));
+                    return;
+                }
                 foreach (var key in op.objectKeys)
                 {
                     var parts = key.Split(new[] { '|' }, 2);

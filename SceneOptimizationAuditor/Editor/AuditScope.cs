@@ -221,15 +221,16 @@ namespace UnityTools.SceneOptimization
             var setup = EditorSceneManager.GetSceneManagerSetup();
             var open = paths.Where(p => setup.Any(s => s.isLoaded && SamePath(s.path, p))).ToList();
             var closed = paths.Where(p => !open.Contains(p)).ToList();
-            // Saving and coming back are needed only when other scenes are opened.
-            if (closed.Count > 0)
-            {
-                if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return null;
-                setup = EditorSceneManager.GetSceneManagerSetup();
-                if (setup.Any(s => string.IsNullOrEmpty(s.path))) return Refuse("ui.scope.untitled");
-            }
+            // Single-mode opening closes every loaded scene. A dirty or untitled loaded scene must
+            // therefore never be closed by this run: such scenes switch the closed-scene loop to
+            // additive opening (audited alone, then closed again), leaving the user's setup — dirty
+            // scenes included — exactly as it was. No scene is saved behind the user's back.
+            bool keepSetup = closed.Count > 0 && AutoOptimizeApply.FirstDirtyLoadedSceneName().Length > 0;
+            if (closed.Count > 0 && !keepSetup && setup.Any(s => string.IsNullOrEmpty(s.path)))
+                return Refuse("ui.scope.untitled");
             int total = closed.Count + (open.Count > 0 ? 1 : 0);
             bool cancelled = false;
+            var activeBefore = SceneManager.GetActiveScene();
             try
             {
                 for (int i = 0; i < closed.Count; i++)
@@ -240,22 +241,49 @@ namespace UnityTools.SceneOptimization
                         cancelled = true;
                         break;
                     }
-                    EditorSceneManager.OpenScene(closed[i], OpenSceneMode.Single);
-                    if (beforeEach != null) beforeEach(closed[i]);
-                    var part = SceneAuditor.RunFullAudit(budgets, false);
-                    if (part == null) continue;
-                    Tag(part);
-                    Close(part);
-                    if (afterEach != null) afterEach(part);
-                    parts.Add(part);
+                    if (keepSetup)
+                    {
+                        var temp = EditorSceneManager.OpenScene(closed[i], OpenSceneMode.Additive);
+                        try
+                        {
+                            if (beforeEach != null) beforeEach(closed[i]);
+                            var part = SceneAuditor.RunFullAudit(budgets, false, new List<Scene> { temp }, null);
+                            if (part != null)
+                            {
+                                Tag(part);
+                                Close(part);
+                                if (afterEach != null) afterEach(part);
+                                parts.Add(part);
+                            }
+                        }
+                        finally
+                        {
+                            EditorSceneManager.CloseScene(temp, true);
+                            if (activeBefore.IsValid() && activeBefore.isLoaded) EditorSceneManager.SetActiveScene(activeBefore);
+                        }
+                    }
+                    else
+                    {
+                        EditorSceneManager.OpenScene(closed[i], OpenSceneMode.Single);
+                        if (beforeEach != null) beforeEach(closed[i]);
+                        var part = SceneAuditor.RunFullAudit(budgets, false);
+                        if (part == null) continue;
+                        Tag(part);
+                        Close(part);
+                        if (afterEach != null) afterEach(part);
+                        parts.Add(part);
+                    }
                 }
             }
             finally
             {
                 EditorUtility.ClearProgressBar();
-                if (closed.Count > 0) EditorSceneManager.RestoreSceneManagerSetup(setup);
+                if (closed.Count > 0 && !keepSetup) EditorSceneManager.RestoreSceneManagerSetup(setup);
             }
-            if (!cancelled && open.Count > 0)
+            // A cancelled run is discarded whole: the caller keeps (and announces) the previous
+            // result instead of presenting a partial merge as the new one.
+            if (cancelled) return null;
+            if (open.Count > 0)
             {
                 if (beforeEach != null) foreach (var path in open) beforeEach(path);
                 var part = RunOpen(open, budgets);
