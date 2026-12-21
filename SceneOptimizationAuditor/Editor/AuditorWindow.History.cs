@@ -108,12 +108,30 @@ namespace UnityTools.SceneOptimization
             if (histA < 0 || histA >= count) histA = 0;
 
             GUILayout.Space(8f);
-            GUILayout.Label(Strings.Get("ui.h.trend"), EditorStyles.boldLabel);
-            // The legend sits under the heading (3.4.0 fix): at the page end on a narrow window
-            // it was cut by the viewport edge and read as clipped text.
-            GUILayout.Label(Strings.Get("ui.h.trend.note"), wrapMini);
-            GUILayout.Space(4f);
-            DrawTrends(h.points);
+            // Trends fold away on narrow windows (judge round): untouched narrow starts folded
+            // so the point table is reachable at once; wide always shows them. The legend sits
+            // under the heading inside the block (3.4.0 fix: at the page end on a narrow window
+            // it was cut by the viewport edge and read as clipped text).
+            bool narrowHist = position.width < 640f;
+            bool trendsOpen = !narrowHist || (histTrendsTouched && histTrendsOpen);
+            if (narrowHist)
+            {
+                EditorGUILayout.BeginHorizontal();
+                GUILayout.Space(8f);
+                bool nowTrends = EditorGUILayout.Foldout(trendsOpen, Strings.Get("ui.h.trend"), true, boldFoldout);
+                if (nowTrends != trendsOpen) { histTrendsOpen = nowTrends; histTrendsTouched = true; trendsOpen = nowTrends; }
+                EditorGUILayout.EndHorizontal();
+            }
+            else
+            {
+                GUILayout.Label(Strings.Get("ui.h.trend"), EditorStyles.boldLabel);
+            }
+            if (trendsOpen)
+            {
+                GUILayout.Label(Strings.Get("ui.h.trend.note"), wrapMini);
+                GUILayout.Space(4f);
+                DrawTrends(h.points);
+            }
             GUILayout.Space(8f);
             GUILayout.Label(Strings.Format("ui.h.points", count), EditorStyles.boldLabel);
             GUILayout.Label(Strings.Get("ui.h.points.note"), wrapMini);

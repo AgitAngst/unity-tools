@@ -62,6 +62,11 @@ namespace UnityTools.SceneOptimization
         [SerializeField] int histB = -1;
         [SerializeField] bool histFixedOpen;
         [SerializeField] bool histNewOpen;
+        // Narrow history (judge round): the trend charts fold away so the point table and all
+        // its numbers are reachable without scrolling a large block; untouched = closed narrow,
+        // always open wide.
+        [SerializeField] bool histTrendsOpen;
+        [SerializeField] bool histTrendsTouched;
         AuditHistory history;
         string historyPath;
         string noteDraft;
@@ -278,6 +283,8 @@ namespace UnityTools.SceneOptimization
 
         void OnGUI()
         {
+            if (Event.current.type == EventType.Repaint)
+                TestGuiOriginScreen = GUIUtility.GUIToScreenPoint(Vector2.zero);
             InitStyles();
             CheckReloadNotice();
             titleContent = new GUIContent(Strings.Get("ui.title"));

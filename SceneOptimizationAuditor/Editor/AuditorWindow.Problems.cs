@@ -189,14 +189,6 @@ namespace UnityTools.SceneOptimization
             return "card." + severity;
         }
 
-        // Enter/Return on the focused card toggles it (GUI.Toggle guarantees only Space by
-        // keyboard); a pure predicate so the test step can drive it without a GUI pass.
-        internal static bool CardEnterPressed(string focusedName, Event e)
-        {
-            return focusedName != null && focusedName.StartsWith("card.") && e != null &&
-                   e.type == EventType.KeyDown && (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter);
-        }
-
         void DrawSeverityCards()
         {
             var row = Padded(GUILayoutUtility.GetRect(0f, 36f, GUILayout.ExpandWidth(true)));
@@ -206,39 +198,48 @@ namespace UnityTools.SceneOptimization
                 var severity = Severities[i];
                 var rect = new Rect(row.x + i * (width + 4f), row.y, width, row.height);
                 var color = SeverityColor(severity);
-                if (Event.current.type == EventType.Repaint)
+                var caption = Strings.SeverityName(severity) + (show[i] ? "" : "  ·  " + Strings.Get("ui.card.hidden"));
+                // A hand-rolled keyboard toggle (judge round, live-verified need): GUI.Toggle
+                // with GUIStyle.none took mouse clicks but did not hold keyboard focus in the
+                // live SendEvent test, so Tab/Space/Enter could not be proven. This control is
+                // a real FocusType.Keyboard tab stop with a stable name, mouse + Space/Enter/
+                // KeypadEnter activation, and a visible focus outline; the tint below remains
+                // the pressed look and the labels are drawn over it.
+                string cardName = CardControlName(severity);
+                GUI.SetNextControlName(cardName);
+                int ctrl = GUIUtility.GetControlID(FocusType.Keyboard, rect);
+                Event e = Event.current;
+                bool focused = GUIUtility.keyboardControl == ctrl;
+                bool hover = rect.Contains(e.mousePosition);
+                if (e.type == EventType.Repaint)
                 {
                     EditorGUI.DrawRect(rect, Tint(color, show[i] ? 0.2f : 0.05f));
                     if (show[i]) EditorGUI.DrawRect(new Rect(rect.x, rect.yMax - 3f, rect.width, 3f), color);
+                    if (focused)
+                    {
+                        var focus = new Color(0.35f, 0.6f, 0.9f, 1f);
+                        EditorGUI.DrawRect(new Rect(rect.x, rect.y, rect.width, 2f), focus);
+                        EditorGUI.DrawRect(new Rect(rect.x, rect.yMax - 2f, rect.width, 2f), focus);
+                        EditorGUI.DrawRect(new Rect(rect.x, rect.y, 2f, rect.height), focus);
+                        EditorGUI.DrawRect(new Rect(rect.xMax - 2f, rect.y, 2f, rect.height), focus);
+                    }
+                    if (hover) GUI.tooltip = Strings.Get(show[i] ? "ui.card.hide.tip" : "ui.card.show.tip") + "\n" + caption;
+                    TestCardRects[i] = rect;
+                    TestCardIds[i] = ctrl;
                 }
-                var caption = Strings.SeverityName(severity) + (show[i] ? "" : "  ·  " + Strings.Get("ui.card.hidden"));
-                // A real toggle button (3.4.0): keyboard focus with Enter/Space instead of a
-                // hand-caught MouseDown on the rect. The empty style draws nothing — the tint
-                // above is the pressed look, the labels below are drawn over the button. The
-                // control carries a stable name, a visible focus outline, and Enter toggles it
-                // explicitly (GUI.Toggle itself only guarantees Space by keyboard).
-                var tip = Strings.Get(show[i] ? "ui.card.hide.tip" : "ui.card.show.tip") + "\n" + caption;
-                string cardName = CardControlName(severity);
-                GUI.SetNextControlName(cardName);
-                bool now = GUI.Toggle(rect, show[i], new GUIContent("", tip), GUIStyle.none);
-                if (now != show[i])
+                if (e.type == EventType.MouseDown && e.button == 0 && hover)
                 {
-                    show[i] = now;
-                    EditorPrefs.SetBool(ShowPref + severity, now);
+                    GUIUtility.keyboardControl = ctrl;
+                    show[i] = !show[i];
+                    EditorPrefs.SetBool(ShowPref + severity, show[i]);
+                    e.Use();
                 }
-                if (Event.current.type == EventType.Repaint && GUI.GetNameOfFocusedControl() == cardName)
-                {
-                    var focus = new Color(0.35f, 0.6f, 0.9f, 1f);
-                    EditorGUI.DrawRect(new Rect(rect.x, rect.y, rect.width, 2f), focus);
-                    EditorGUI.DrawRect(new Rect(rect.x, rect.yMax - 2f, rect.width, 2f), focus);
-                    EditorGUI.DrawRect(new Rect(rect.x, rect.y, 2f, rect.height), focus);
-                    EditorGUI.DrawRect(new Rect(rect.xMax - 2f, rect.y, 2f, rect.height), focus);
-                }
-                if (CardEnterPressed(GUI.GetNameOfFocusedControl(), Event.current) && GUI.GetNameOfFocusedControl() == cardName)
+                else if (focused && e.type == EventType.KeyDown &&
+                         (e.keyCode == KeyCode.Space || e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter))
                 {
                     show[i] = !show[i];
                     EditorPrefs.SetBool(ShowPref + severity, show[i]);
-                    Event.current.Use();
+                    e.Use();
                 }
                 GUI.DrawTexture(new Rect(rect.x + 10f, rect.y + 9f, 18f, 18f), IconOf(severity));
                 GUI.Label(new Rect(rect.x + 34f, rect.y, rect.width - 38f, 19f), result.Count(severity).ToString(CultureInfo.InvariantCulture), bigNumber);
@@ -282,6 +283,7 @@ namespace UnityTools.SceneOptimization
             GUILayout.Label(new GUIContent(Strings.Get("ui.search"), Strings.Get("ui.search.tip")), GUILayout.ExpandWidth(false));
             GUI.SetNextControlName("problems.search");
             search = GUILayout.TextField(search ?? "", searchField, GUILayout.MinWidth(140f), GUILayout.Height(20f));
+            if (Event.current.type == EventType.Repaint) TestSearchRect = GUILayoutUtility.GetLastRect();
             if (GUILayout.Button(GUIContent.none, searchCancel))
             {
                 search = "";

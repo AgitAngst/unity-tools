@@ -88,12 +88,37 @@ namespace UnityTools.SceneOptimization
                     GUI.Label(new Rect(headRect.x, headRect.y, titleW, headRect.height), title, EditorStyles.boldLabel);
                     string infoId = assets ? "fix.assets" : "fix.scene";
                     bool open = infoOpen.Contains(infoId);
+                    // Hand-rolled keyboard control (see AuditorWindow.Info): a real
+                    // FocusType.Keyboard tab stop with mouse/Space/Return activation.
                     GUI.SetNextControlName("info." + infoId);
-                    if (GUI.Button(new Rect(headRect.x + titleW + 2f, headRect.y, 18f, 18f),
-                        new GUIContent("i", Strings.Format("ui.info.more", title)), infoButtonStyle))
+                    var btnRect = new Rect(headRect.x + titleW + 2f, headRect.y, 18f, 18f);
+                    int ctrl = GUIUtility.GetControlID(FocusType.Keyboard, btnRect);
+                    Event ce = Event.current;
+                    bool cFocused = GUIUtility.keyboardControl == ctrl;
+                    bool cHover = btnRect.Contains(ce.mousePosition);
+                    var cContent = new GUIContent("i", Strings.Format("ui.info.more", title));
+                    if (ce.type == EventType.Repaint)
+                    {
+                        infoButtonStyle.Draw(btnRect, cContent, cHover, GUIUtility.hotControl == ctrl, false, cFocused);
+                        if (cHover) GUI.tooltip = cContent.tooltip;
+                    }
+                    if (ce.type == EventType.MouseDown && ce.button == 0 && cHover)
+                    {
+                        GUIUtility.keyboardControl = ctrl;
+                        GUIUtility.hotControl = ctrl;
+                        ce.Use();
+                    }
+                    else if (ce.type == EventType.MouseUp && GUIUtility.hotControl == ctrl)
+                    {
+                        GUIUtility.hotControl = 0;
+                        if (cHover) { if (open) infoOpen.Remove(infoId); else infoOpen.Add(infoId); open = !open; ce.Use(); }
+                    }
+                    else if (cFocused && ce.type == EventType.KeyDown &&
+                             (ce.keyCode == KeyCode.Space || ce.keyCode == KeyCode.Return || ce.keyCode == KeyCode.KeypadEnter))
                     {
                         if (open) infoOpen.Remove(infoId); else infoOpen.Add(infoId);
                         open = !open;
+                        ce.Use();
                     }
                     if (open)
                         EditorGUILayout.LabelField(Strings.Get(assets ? "ui.fix.groupAssets.tip" : "ui.fix.groupScene.tip"), wrapMini);

@@ -51,6 +51,9 @@ namespace UnityTools.SceneOptimization
         // Measured on Repaint (3.4.0 fix): where the table starts, so the details area gets the
         // exact remaining height instead of an ExpandHeight guess that starved the numbers.
         [NonSerialized] float vpDetailsTopY = 200f;
+        // The summary's full parts behind the Details disclosure (judge round): the compact
+        // data line and every warning stay visible without it.
+        [NonSerialized] bool vpSummaryOpen;
 
         void ViewpointsEnable()
         {
@@ -327,6 +330,7 @@ namespace UnityTools.SceneOptimization
         {
             var estimated = set.points.Where(p => p.Estimated).ToList();
             string summary;
+            Viewpoint worst = null;
             var eligible = estimated.Where(p => !set.OutsideZone(p)).ToList();
             if (estimated.Count == 0) summary = Strings.Format("ui.vp.summary.notEstimated", set.points.Count);
             else if (eligible.Count == 0) summary = Strings.Format("ui.vp.summary.allOutside", set.points.Count);
@@ -334,10 +338,13 @@ namespace UnityTools.SceneOptimization
             {
                 // The headline worst/over count follows the points that count for the frame budget (fixes F9).
                 int over = eligible.Count(p => ViewpointEstimator.LevelOfPoint(p, budgets) != null);
-                var worst = eligible.OrderByDescending(p => ViewpointEstimator.MaxDrawCalls(p)).ThenByDescending(p => ViewpointEstimator.MaxTris(p)).First();
+                worst = eligible.OrderByDescending(p => ViewpointEstimator.MaxDrawCalls(p)).ThenByDescending(p => ViewpointEstimator.MaxTris(p)).First();
                 summary = Strings.Format("ui.vp.summary", set.points.Count, over, worst.Name, FormatNumber(ViewpointEstimator.MaxDrawCalls(worst)));
             }
             var parts = new List<string>();
+            // Always-visible compact data (judge round): date, walls mode, maxima delta and a
+            // differing triangles leader — one short line, never behind an info button.
+            var compact = new List<string>();
             var kinds = new[]
             {
                 new KeyValuePair<ViewpointKind, string>(ViewpointKind.NavMesh, "ui.vp.sources.navmesh"),
@@ -357,8 +364,12 @@ namespace UnityTools.SceneOptimization
             {
                 DateTime at;
                 if (DateTime.TryParse(set.estimatedAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out at))
+                {
                     parts.Add(Strings.Format("ui.vp.estimated", DateText(at), FormatNumber(set.estimateSeconds)));
+                    compact.Add(at.ToString(Strings.Current == Lang.Ru ? "dd.MM HH:mm" : "MM-dd HH:mm", CultureInfo.InvariantCulture));
+                }
                 parts.Add(Strings.Get(set.estimateWalls ? "ui.vp.walls.on" : "ui.vp.walls.off"));
+                compact.Add(Strings.Get(set.estimateWalls ? "ui.vp.walls.on" : "ui.vp.walls.off"));
             }
             if (set.placedStep > set.placement.step + 0.01f) parts.Add(Strings.Format("ui.vp.stepGrown", FormatNumber(Math.Round(set.placedStep, 1))));
             if (eligible.Count > 0)
@@ -367,6 +378,8 @@ namespace UnityTools.SceneOptimization
                 if (leaders.byTris != null) parts.Add(Strings.Format("ui.vp.leader.tris", leaders.byTris.Name));
                 if (leaders.byDrawCalls != null) parts.Add(Strings.Format("ui.vp.leader.dc", leaders.byDrawCalls.Name));
                 if (leaders.byTransparent != null) parts.Add(Strings.Format("ui.vp.leader.transparent", leaders.byTransparent.Name));
+                if (leaders.byTris != null && (worst == null || leaders.byTris.Name != worst.Name))
+                    compact.Add(Strings.Format("ui.vp.summary.leaderTris", leaders.byTris.Name));
             }
             int excludedZone = estimated.Count - eligible.Count;
             if (excludedZone > 0) parts.Add(Strings.Format("ui.vp.zoneExcluded", excludedZone));
@@ -380,20 +393,39 @@ namespace UnityTools.SceneOptimization
                 string transp = (maximaDelta.deltaTransparent >= 0 ? "+" : "−") + FormatNumber(Math.Abs(Math.Round(maximaDelta.deltaTransparent, 1)));
                 parts.Add(Strings.Format("ui.vp.prev.maxDelta",
                     Signed(maximaDelta.deltaDrawCalls), Signed(maximaDelta.deltaTris), transp));
+                compact.Add(Strings.Format("ui.vp.summary.delta",
+                    Signed(maximaDelta.deltaDrawCalls), Signed(maximaDelta.deltaTris)));
             }
+            // Judge round: warnings are never behind an info button. The fallback camera and a
+            // partial (incomplete) estimate stay visible in place; the compact data line
+            // (date, walls, delta, differing leader) is always on screen; the remaining parts
+            // sit behind the Details disclosure, and the ⓘ explains the summary only.
+            string partialText = null;
             if (set.partialAt.Length > 0 && set.partialIds.Count > 0)
-                parts.Add(Strings.Format("ui.vp.partial", set.partialIds.Count, set.points.Count));
+            {
+                partialText = Strings.Format("ui.vp.partial", set.partialIds.Count, set.points.Count);
+                parts.Add(partialText);
+            }
             if (set.HasEstimate && set.estimateFallback) parts.Add(Strings.Get("ui.vp.camera.fallback"));
-            // The long parts line opens from the ⓘ (3.4.0 fix round): at 560 px it wrapped to
-            // two lines and, with the intro, starved the selected point's direction numbers.
-            // A fallback-camera warning stays visible — it is not an explanation, it is a caveat.
+
             EditorGUILayout.BeginHorizontal();
             GUILayout.Space(8f);
             var summaryStyle = new GUIStyle(EditorStyles.boldLabel) { wordWrap = true };
             GUILayout.Label(summary, summaryStyle);
+            if (GUILayout.Button(new GUIContent(Strings.Get("ui.vp.summary.details"), Strings.Get("ui.vp.summary.details.tip")), EditorStyles.miniButton, GUILayout.ExpandWidth(false), GUILayout.Height(20f)))
+                vpSummaryOpen = !vpSummaryOpen;
             InfoButton("vp.summary", Strings.Get("ui.tab.viewpoints"));
             GUILayout.Space(8f);
             EditorGUILayout.EndHorizontal();
+            InfoText("vp.summary", "ui.vp.summary.tip");
+            if (compact.Count > 0)
+            {
+                EditorGUILayout.BeginHorizontal();
+                GUILayout.Space(8f);
+                GUILayout.Label(string.Join("  ·  ", compact.ToArray()), wrapMini);
+                GUILayout.Space(8f);
+                EditorGUILayout.EndHorizontal();
+            }
             if (set.HasEstimate && set.estimateFallback)
             {
                 EditorGUILayout.BeginHorizontal();
@@ -404,7 +436,28 @@ namespace UnityTools.SceneOptimization
                 GUILayout.Space(8f);
                 EditorGUILayout.EndHorizontal();
             }
-            InfoLabel("vp.summary", string.Join("  ·  ", parts.Where(p => p != Strings.Get("ui.vp.camera.fallback")).ToArray()));
+            if (partialText != null)
+            {
+                EditorGUILayout.BeginHorizontal();
+                GUILayout.Space(8f);
+                var pw = new GUIStyle(wrapMini);
+                pw.normal.textColor = TextWarning;
+                GUILayout.Label(partialText, pw);
+                GUILayout.Space(8f);
+                EditorGUILayout.EndHorizontal();
+            }
+            if (vpSummaryOpen)
+            {
+                var rest = parts.Where(p => p != partialText && p != Strings.Get("ui.vp.camera.fallback")).ToList();
+                if (rest.Count > 0)
+                {
+                    EditorGUILayout.BeginHorizontal();
+                    GUILayout.Space(8f);
+                    GUILayout.Label(string.Join("  ·  ", rest.ToArray()), wrapMini);
+                    GUILayout.Space(8f);
+                    EditorGUILayout.EndHorizontal();
+                }
+            }
         }
 
         void DrawViewpointsSelectionBar(ViewpointSet set)
@@ -739,7 +792,9 @@ namespace UnityTools.SceneOptimization
                 // The delta against the previous snapshot (fixes F4): signed, draw calls and triangles.
                 GUILayout.Label(Strings.Format("ui.vp.prev.delta", Signed(nowDc - (long)p.prevDrawCalls), Signed(nowTris - p.prevTris)), EditorStyles.miniLabel);
             }
-            else GUILayout.Label(Strings.Get("ui.vp.prev.none"), EditorStyles.miniLabel);
+            // No previous estimate: no line (judge round compactness) — the absence is the
+            // default state, and the saved line height goes to the direction numbers. The
+            // text stays available as the mode row's tooltip context in the help pages.
             GUILayout.Space(8f);
             EditorGUILayout.EndHorizontal();
         }

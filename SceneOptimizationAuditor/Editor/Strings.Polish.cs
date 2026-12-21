@@ -40,6 +40,11 @@ namespace UnityTools.SceneOptimization
             Add("ui.auto.prepShort", "prep only", "только подготовка");
             Add("ui.vp.intro.short", "What the player sees from each viewpoint — an upper estimate in Edit Mode; nothing is changed.", "Что видно из каждой точки — оценка сверху в Edit Mode; сцена не меняется.");
             Add("ui.vp.footer.short", "Click a point or a direction to look there; click a heavy row to select its copies.", "Клик по точке или направлению — посмотреть туда; клик по строке тяжёлого — выделить копии.");
+            Add("ui.vp.summary.details", "Details", "Подробности");
+            Add("ui.vp.summary.details.tip", "Counts by kind, leaders, previous maxima and exclusions.", "Числа по видам, лидеры, предыдущие максимумы и исключения.");
+            Add("ui.vp.summary.tip", "Headline over the points that count for the frame budget; the compact line below carries the date, the walls mode and the maxima delta. Warnings are never hidden behind info.", "Заголовок по точкам, значимым для бюджета кадра; компактная строка ниже — дата, режим стен и дельта максимумов. Предупреждения за ⓘ не прячутся.");
+            Add("ui.vp.summary.delta", "ΔDC {0} · Δtris {1}", "ΔDC {0} · Δtris {1}");
+            Add("ui.vp.summary.leaderTris", "tris leader: {0}", "лидер по треугольникам: {0}");
         }
     }
 }

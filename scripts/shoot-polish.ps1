@@ -41,6 +41,7 @@ foreach ($lang in @("ru", "en")) {
         @("profiler-$lang", $lang, @("-shotTab", "6", "-shotWidth", "560", "-shotHeight", "460")),
         @("profiler-wide-$lang", $lang, @("-shotTab", "6", "-shotWidth", "900", "-shotHeight", "640")),
         @("history-$lang", $lang, @("-shotTab", "7", "-shotHistory", "-shotWidth", "560", "-shotHeight", "460")),
+        @("history-trends-$lang", $lang, @("-shotTab", "7", "-shotHistory", "-shotTrendsOpen", "-shotWidth", "560", "-shotHeight", "460")),
         @("history-wide-$lang", $lang, @("-shotTab", "7", "-shotHistory", "-shotWidth", "900", "-shotHeight", "640")),
         @("auto-preview-$lang", $lang, @("-shotAutoOptimize", "-shotWidth", "560", "-shotHeight", "460")),
         @("fixconfirm-$lang", $lang, @("-shotFixConfirm", "-shotWidth", "560", "-shotHeight", "460"))

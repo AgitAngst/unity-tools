@@ -114,6 +114,9 @@ namespace UnityTools.SceneOptimization
         // The tab body scrolls; the bar with the unsaved notice, Defaults and Save is pinned at
         // the bottom of the tab area (3.4.0), like the window run bar under it.
         [NonSerialized] float budgetsTopY = 86f;
+        [NonSerialized] string budgetsBarDown = "";
+        [NonSerialized] bool budgetsBarSaveClickedPass;
+        [NonSerialized] bool budgetsBarResetClickedPass;
 
         void DrawBudgetsTab()
         {
@@ -125,6 +128,36 @@ namespace UnityTools.SceneOptimization
             float areaH = Mathf.Max(0f, position.height - RunBarActualHeight);
             const float barH = 40f;
             float bodyH = Mathf.Max(60f, areaH - budgetsTopY - barH);
+            // The pinned bar press is remembered before the body (outer GUI coordinates, before
+            // any nested area), and a MouseUp inside the same button as its MouseDown activates
+            // it even if the body's scroll view consumed the MouseDown before BarButton (inside
+            // its own BeginArea) could see it (keyboard-live2 FAIL).
+            budgetsBarSaveClickedPass = false;
+            budgetsBarResetClickedPass = false;
+            var barRectOuter = new Rect(0f, areaH - barH, position.width, barH);
+            var saveRectOuter = new Rect(position.width - 138f, barRectOuter.y + 8f, 130f, 24f);
+            var resetRectOuter = new Rect(saveRectOuter.x - 138f, barRectOuter.y + 8f, 130f, 24f);
+            var bev = Event.current;
+            if (bev.type == EventType.MouseDown && bev.button == 0 && barRectOuter.Contains(bev.mousePosition))
+            {
+                // No manual blur here (measured run21): clearing keyboardControl before the body
+                // makes the delayed field discard its editing text instead of committing it. The
+                // field must see this MouseDown (outside its rect, still focused) in the body pass
+                // below, which is what commits the typed value; this pre-pass only remembers which
+                // bar button the press started on, for the MouseUp activation.
+                budgetsBarDown = saveRectOuter.Contains(bev.mousePosition) ? "budget.save"
+                    : resetRectOuter.Contains(bev.mousePosition) ? "budget.reset" : "";
+                TestBudgetBarDiag = "Down mouse=" + bev.mousePosition + " save=" + saveRectOuter +
+                    " reset=" + resetRectOuter + " down=" + budgetsBarDown + " kbAtPre=" + GUIUtility.keyboardControl;
+            }
+            else if (bev.type == EventType.MouseUp && bev.button == 0 && budgetsBarDown != null && budgetsBarDown.Length > 0)
+            {
+                if (budgetsBarDown == "budget.save" && saveRectOuter.Contains(bev.mousePosition)) budgetsBarSaveClickedPass = true;
+                if (budgetsBarDown == "budget.reset" && resetRectOuter.Contains(bev.mousePosition)) budgetsBarResetClickedPass = true;
+                TestBudgetBarDiag += " | Up mouse=" + bev.mousePosition + " saveClickedPass=" + budgetsBarSaveClickedPass +
+                    " resetClickedPass=" + budgetsBarResetClickedPass;
+                budgetsBarDown = "";
+            }
             // Body and bar are explicit areas under the toolbar/tabs flow (3.4.0); the bar's
             // solid underlay covers any row the scroll view paints past its rect.
             GUILayout.BeginArea(new Rect(0f, budgetsTopY, position.width, bodyH));
@@ -147,9 +180,14 @@ namespace UnityTools.SceneOptimization
             if (budgetsUnsavedNow)
                 GUILayout.Label(new GUIContent(Strings.Get("ui.budgets.unsaved"), Strings.Get("ui.budgets.unsaved.note")), EditorStyles.boldLabel, GUILayout.ExpandWidth(false));
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button(new GUIContent(Strings.Get("ui.budgets.reset"), Strings.Get("ui.budgets.reset.tip")), GUILayout.Width(130f), GUILayout.Height(24f)))
+            bool resetClicked = budgetsBarResetClickedPass || BarButton("budget.reset", new GUIContent(Strings.Get("ui.budgets.reset"), Strings.Get("ui.budgets.reset.tip")), 130f);
+            // BarButton above already ran for reset; evaluate it for save too before combining,
+            // so both controls register on every pass.
+            bool saveBarClicked = BarButton("budget.save", new GUIContent(Strings.Get("ui.budgets.save")), 130f);
+            if (resetClicked)
                 budgets = VRBudgets.DefaultsFor(budgets.targetGpu, budgets.targetHeadset, budgets.refreshRate, budgets.renderScale);
-            if (GUILayout.Button(Strings.Get("ui.budgets.save"), GUILayout.Width(130f), GUILayout.Height(24f)))
+            bool saveClicked = budgetsBarSaveClickedPass || saveBarClicked;
+            if (saveClicked)
             {
                 bool saved;
                 try { saved = budgets.Save(); }
@@ -174,6 +212,53 @@ namespace UnityTools.SceneOptimization
             GUILayout.Space(8f);
             EditorGUILayout.EndHorizontal();
             GUILayout.EndArea();
+        }
+
+        // Hand-rolled keyboard button for the pinned bar (judge round): a stock GUILayout.Button
+        // does not take keyboard focus on MouseDown, so a delayed field would commit only after
+        // Save had already written the old value. This control takes keyboard focus on
+        // MouseDown (the field blurs and commits in the next pass, before MouseUp activates
+        // Save), activates on MouseUp inside, and also on Space/Return when focused.
+        bool BarButton(string name, GUIContent content, float width)
+        {
+            var rect = GUILayoutUtility.GetRect(width, 24f, GUILayout.Width(width), GUILayout.Height(24f));
+            GUI.SetNextControlName(name);
+            int ctrl = GUIUtility.GetControlID(FocusType.Keyboard, rect);
+            Event e = Event.current;
+            bool focused = GUIUtility.keyboardControl == ctrl;
+            bool hover = rect.Contains(e.mousePosition);
+            if (e.type == EventType.Repaint)
+            {
+                GUI.skin.button.Draw(rect, content, hover, GUIUtility.hotControl == ctrl, false, focused);
+                if (name == "budget.save")
+                {
+                    var lr = GUILayoutUtility.GetLastRect();
+                    TestSaveRect = new Rect(rect.x, rect.y, rect.width, rect.height);
+                    TestSaveScreen = GUIUtility.GUIToScreenPoint(rect.center);
+                }
+            }
+            bool clicked = false;
+            if (e.type == EventType.MouseDown || e.type == EventType.MouseUp)
+                TestBudgetBarDiag += " | BarButton " + name + " " + e.type + " rect=" + rect + " mouse=" + e.mousePosition +
+                    " hover=" + hover + " hot=" + GUIUtility.hotControl + " kb=" + GUIUtility.keyboardControl + " ctrl=" + ctrl;
+            if (e.type == EventType.MouseDown && e.button == 0 && hover)
+            {
+                GUIUtility.keyboardControl = ctrl;
+                GUIUtility.hotControl = ctrl;
+                e.Use();
+            }
+            else if (e.type == EventType.MouseUp && GUIUtility.hotControl == ctrl)
+            {
+                GUIUtility.hotControl = 0;
+                if (hover) { clicked = true; e.Use(); }
+            }
+            else if (focused && e.type == EventType.KeyDown &&
+                     (e.keyCode == KeyCode.Space || e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter))
+            {
+                clicked = true;
+                e.Use();
+            }
+            return clicked;
         }
 
         void DrawBudgetsBody()
@@ -399,7 +484,13 @@ namespace UnityTools.SceneOptimization
             float column = (rect.width - col) / 2f;
             EditorGUI.LabelField(new Rect(rect.x, rect.y, col, rect.height), Strings.Get(key));
             GUI.SetNextControlName("budget." + key + ".warn");
-            warning = Mathf.Max(0, EditorGUI.DelayedIntField(new Rect(rect.x + col, rect.y, column - 4f, rect.height), warning));
+            var warnRect = new Rect(rect.x + col, rect.y, column - 4f, rect.height);
+            warning = Mathf.Max(0, EditorGUI.DelayedIntField(warnRect, warning));
+            if (Event.current.type == EventType.Repaint && key == "ui.b.drawCalls")
+            {
+                TestBudgetWarnRect = warnRect;
+                TestBudgetWarnScreen = GUIUtility.GUIToScreenPoint(warnRect.center);
+            }
             GUI.SetNextControlName("budget." + key + ".crit");
             critical = Mathf.Max(warning, EditorGUI.DelayedIntField(new Rect(rect.x + col + column, rect.y, column - 4f, rect.height), critical));
         }

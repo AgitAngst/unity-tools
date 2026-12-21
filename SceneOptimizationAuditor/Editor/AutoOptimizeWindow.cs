@@ -32,11 +32,37 @@ namespace UnityTools.SceneOptimization
             if (infoButtonStyle == null)
                 infoButtonStyle = new GUIStyle(EditorStyles.miniButton) { fontStyle = FontStyle.Bold, fontSize = 11 };
             bool open = infoOpen.Contains(id);
+            // Hand-rolled keyboard control, same reasoning as the main window helper: a real
+            // FocusType.Keyboard tab stop with mouse/Space/Return activation and a focus look.
             GUI.SetNextControlName("info." + id);
-            if (GUILayout.Button(new GUIContent("i", Strings.Format("ui.info.more", paramText)), infoButtonStyle, GUILayout.Width(18f), GUILayout.Height(18f)))
+            var rect = GUILayoutUtility.GetRect(18f, 18f, GUILayout.Width(18f), GUILayout.Height(18f));
+            int ctrl = GUIUtility.GetControlID(FocusType.Keyboard, rect);
+            Event e = Event.current;
+            bool focused = GUIUtility.keyboardControl == ctrl;
+            bool hover = rect.Contains(e.mousePosition);
+            var content = new GUIContent("i", Strings.Format("ui.info.more", paramText));
+            if (e.type == EventType.Repaint)
+            {
+                infoButtonStyle.Draw(rect, content, hover, GUIUtility.hotControl == ctrl, false, focused);
+                if (hover) GUI.tooltip = content.tooltip;
+            }
+            if (e.type == EventType.MouseDown && e.button == 0 && hover)
+            {
+                GUIUtility.keyboardControl = ctrl;
+                GUIUtility.hotControl = ctrl;
+                e.Use();
+            }
+            else if (e.type == EventType.MouseUp && GUIUtility.hotControl == ctrl)
+            {
+                GUIUtility.hotControl = 0;
+                if (hover) { if (open) infoOpen.Remove(id); else infoOpen.Add(id); open = !open; e.Use(); }
+            }
+            else if (focused && e.type == EventType.KeyDown &&
+                     (e.keyCode == KeyCode.Space || e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter))
             {
                 if (open) infoOpen.Remove(id); else infoOpen.Add(id);
                 open = !open;
+                e.Use();
             }
             return open;
         }

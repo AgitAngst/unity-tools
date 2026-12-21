@@ -49,26 +49,72 @@ namespace UnityTools.SceneOptimization
             }
         }
 
+        // Test capture (keyboard functional test, reports/polish-keyboard-live.md): the exact
+        // rects as drawn on Repaint, so SendEvent clicks target the real controls instead of
+        // guessed coordinates. Internal only; the functional test reads them by reflection.
+        internal static Rect[] TestCardRects = new Rect[3];
+        internal static int[] TestCardIds = new int[3];
+        internal static Rect TestInfoRect;
+        internal static string TestInfoName;
+        internal static Rect TestSearchRect;
+        internal static Rect TestSaveRect;
+        internal static Rect TestBudgetWarnRect;
+        // Screen-space captures for the scroll-view budget field and the pinned Save button:
+        // GUIToScreenPoint accounts for every clip (scroll view, bar area), and the GUI origin
+        // captured on Repaint converts back to window GUI coordinates for SendEvent exactly.
+        internal static Vector2 TestGuiOriginScreen;
+        internal static Vector2 TestBudgetWarnScreen;
+        internal static Vector2 TestSaveScreen;
+        internal static string TestBudgetBarDiag = "";
+
+        // A hand-rolled keyboard-focusable button (judge round): GUI.Button/GUI.Toggle register
+        // as passive controls in this editor — a click does not reliably take keyboard focus
+        // and Tab/Space/Enter cannot be relied on. GetControlID(FocusType.Keyboard) makes the
+        // control a real tab stop; mouse and Space/Return activation are handled here, and the
+        // style is drawn with the focus flag so the focused button is visible.
+        bool InfoButton(Rect rect, string id, string paramText)
+        {
+            bool open = InfoIsOpen(id);
+            string name = "info." + id;
+            GUI.SetNextControlName(name);
+            int ctrl = GUIUtility.GetControlID(FocusType.Keyboard, rect);
+            Event e = Event.current;
+            bool focused = GUIUtility.keyboardControl == ctrl;
+            bool hover = rect.Contains(e.mousePosition);
+            if (e.type == EventType.Repaint)
+            {
+                InfoButtonStyle.Draw(rect, InfoContent(paramText), hover, GUIUtility.hotControl == ctrl, false, focused);
+                if (hover) GUI.tooltip = InfoContent(paramText).tooltip;
+                TestInfoRect = rect;
+                TestInfoName = name;
+            }
+            if (e.type == EventType.MouseDown && e.button == 0 && hover)
+            {
+                GUIUtility.keyboardControl = ctrl;
+                GUIUtility.hotControl = ctrl;
+                e.Use();
+            }
+            else if (e.type == EventType.MouseUp && GUIUtility.hotControl == ctrl)
+            {
+                GUIUtility.hotControl = 0;
+                if (hover) { open = InfoToggle(id); e.Use(); }
+            }
+            else if (focused && e.type == EventType.KeyDown &&
+                     (e.keyCode == KeyCode.Space || e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter))
+            {
+                open = InfoToggle(id);
+                e.Use();
+            }
+            return open;
+        }
+
         // In a horizontal row: returns the open state after this press. The control name is
         // stable across layout changes (a neighbouring ⓘ opening must not move keyboard focus),
         // and the tooltip carries the accessible name «Подробнее: <parameter>».
         bool InfoButton(string id, string paramText)
         {
-            bool open = InfoIsOpen(id);
-            GUI.SetNextControlName("info." + id);
-            if (GUILayout.Button(InfoContent(paramText), InfoButtonStyle, GUILayout.Width(18f), GUILayout.Height(18f)))
-                open = InfoToggle(id);
-            return open;
-        }
-
-        // In a rect-drawn row (budgets fields): same button on an explicit rect.
-        bool InfoButton(Rect rect, string id, string paramText)
-        {
-            bool open = InfoIsOpen(id);
-            GUI.SetNextControlName("info." + id);
-            if (GUI.Button(rect, InfoContent(paramText), InfoButtonStyle))
-                open = InfoToggle(id);
-            return open;
+            var rect = GUILayoutUtility.GetRect(18f, 18f, GUILayout.Width(18f), GUILayout.Height(18f));
+            return InfoButton(rect, id, paramText);
         }
 
         // Like InfoText, for a composed text (a summary's parts) instead of a Strings key.

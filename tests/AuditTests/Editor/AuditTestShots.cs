@@ -163,6 +163,7 @@ namespace AuditTestsEditor
             if (HasArg("-shotHelp")) Invoke("HelpForShot", Arg("-shotHelp"));
             if (HasArg("-shotStart")) Invoke("ShowStart");
             if (HasArg("-shotHistory")) SetField("histFixedOpen", true);
+            if (HasArg("-shotTrendsOpen")) { SetField("histTrendsTouched", true); SetField("histTrendsOpen", true); }
             frames = 0;
             started = EditorApplication.timeSinceStartup;
             EditorApplication.update += Tick;
