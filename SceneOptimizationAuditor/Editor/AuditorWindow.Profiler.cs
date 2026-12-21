@@ -21,8 +21,16 @@ namespace UnityTools.SceneOptimization
 
             bool running = ProfilerCapture.IsRunning;
             EditorGUI.BeginDisabledGroup(running);
-            ProfilerCapture.Frames = Mathf.Clamp(EditorGUILayout.IntField(Strings.Get("ui.prof.frames"), ProfilerCapture.Frames), 30, 5000);
-            ProfilerCapture.Warmup = Mathf.Clamp(EditorGUILayout.IntField(Strings.Get("ui.prof.warmup"), ProfilerCapture.Warmup), 0, 1000);
+            EditorGUILayout.BeginHorizontal();
+            ProfilerCapture.Frames = Mathf.Clamp(EditorGUILayout.IntField(new GUIContent(Strings.Get("ui.prof.frames"), Strings.Get("ui.prof.frames.tip")), ProfilerCapture.Frames, GUILayout.Width(340f)), 30, 5000);
+            InfoButton("profiler.frames", Strings.Get("ui.prof.frames"));
+            EditorGUILayout.EndHorizontal();
+            InfoText("profiler.frames", "ui.prof.frames.tip");
+            EditorGUILayout.BeginHorizontal();
+            ProfilerCapture.Warmup = Mathf.Clamp(EditorGUILayout.IntField(new GUIContent(Strings.Get("ui.prof.warmup"), Strings.Get("ui.prof.warmup.tip")), ProfilerCapture.Warmup, GUILayout.Width(340f)), 0, 1000);
+            InfoButton("profiler.warmup", Strings.Get("ui.prof.warmup"));
+            EditorGUILayout.EndHorizontal();
+            InfoText("profiler.warmup", "ui.prof.warmup.tip");
             EditorGUI.EndDisabledGroup();
 
             EditorGUILayout.BeginHorizontal();
@@ -41,7 +49,11 @@ namespace UnityTools.SceneOptimization
             GUILayout.Label(ProfilerCapture.StatusText(), EditorStyles.miniLabel);
             EditorGUILayout.EndHorizontal();
 
-            compare = EditorGUILayout.ToggleLeft(Strings.Get("ui.prof.compare"), compare);
+            EditorGUILayout.BeginHorizontal();
+            compare = EditorGUILayout.ToggleLeft(new GUIContent(Strings.Get("ui.prof.compare"), Strings.Get("ui.prof.compare.tip")), compare, GUILayout.Width(260f));
+            InfoButton("profiler.compare", Strings.Get("ui.prof.compare"));
+            EditorGUILayout.EndHorizontal();
+            InfoText("profiler.compare", "ui.prof.compare.tip");
             GUILayout.Label(Strings.Get("ui.prof.note") + "\n" + Strings.Get("ui.prof.cpuNote"), hint);
 
             var scenePath = SceneManager.GetActiveScene().path;

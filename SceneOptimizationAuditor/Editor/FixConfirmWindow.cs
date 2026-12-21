@@ -12,8 +12,12 @@ namespace UnityTools.SceneOptimization
         bool[] selected;
         Action<List<AuditIssue>> onApply;
         Vector2 scroll;
+        // The smaller ⓘ variant for this dialog (3.4.0): session-only open state; the list and
+        // its checkboxes are untouched, and nothing here hides an error behind an ⓘ.
+        readonly HashSet<string> infoOpen = new HashSet<string>();
         [NonSerialized] GUIStyle wrapLabel;
         [NonSerialized] GUIStyle wrapMini;
+        [NonSerialized] GUIStyle infoButtonStyle;
 
         public static void Show(List<AuditIssue> items, Action<List<AuditIssue>> onApply)
         {
@@ -40,6 +44,7 @@ namespace UnityTools.SceneOptimization
             {
                 wrapLabel = new GUIStyle(EditorStyles.label) { wordWrap = true };
                 wrapMini = new GUIStyle(EditorStyles.miniLabel) { wordWrap = true };
+                infoButtonStyle = new GUIStyle(EditorStyles.miniButton) { fontStyle = FontStyle.Bold, fontSize = 11 };
             }
 
             EditorGUILayout.LabelField(Strings.Get("ui.fix.intro"), wrapLabel);
@@ -75,7 +80,18 @@ namespace UnityTools.SceneOptimization
                 if (!any)
                 {
                     EditorGUILayout.Space();
+                    EditorGUILayout.BeginHorizontal();
                     EditorGUILayout.LabelField(title, EditorStyles.boldLabel);
+                    string infoId = assets ? "fix.assets" : "fix.scene";
+                    bool open = infoOpen.Contains(infoId);
+                    if (GUILayout.Button(new GUIContent("i", Strings.Format("ui.info.more", title)), infoButtonStyle, GUILayout.Width(18f), GUILayout.Height(18f)))
+                    {
+                        if (open) infoOpen.Remove(infoId); else infoOpen.Add(infoId);
+                        open = !open;
+                    }
+                    EditorGUILayout.EndHorizontal();
+                    if (open)
+                        EditorGUILayout.LabelField(Strings.Get(assets ? "ui.fix.groupAssets.tip" : "ui.fix.groupScene.tip"), wrapMini);
                     any = true;
                 }
                 var issue = items[i];

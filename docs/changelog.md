@@ -3,6 +3,96 @@
 Detailed history of the SceneOptimizationAuditor utility. Newest first. The build number (the fourth
 component of the version shown in the window) is the repository commit count at that commit.
 
+## 3.4.0 — interface polish over the 3.3.0 safety pass (polish-auditor-interface)
+
+Presentation only: no check, fix, file format, report or score changed, and no action was removed.
+All 3.3.0 safety decisions (no-write analysis, protected state files, visible batch scope, validated
+budgets, per-scene isolation) are untouched; the window was verified against before/after screenshots
+of one test scene at explicitly set sizes (560×460 and 900×640), RU/EN × dark/light.
+
+### One primary action and one scope choice per screen
+
+- Getting-started screen: step 3 is now text ("Press “Run audit” at the bottom right") and step 2 is text
+  ("Chosen below, at the bottom left") — the single Run button and the single scope popup live in the
+  bottom run bar. The task cards and their launch are unchanged.
+- Toolbar before the first run draws no batch actions at all. After a run the set is the same as in 3.3.0,
+  but a disabled "Fix safe" now explains itself in its tooltip and an ⓘ beside it; the permanent grey
+  reason rows are gone (they also overflowed the toolbar wrap calculation and clipped the export button
+  at 560 px in the before frames).
+
+### Compact Problems header
+
+- The run-details header is folded by default (a stored per-project choice is respected; only the
+  default for projects without the preference flipped). Folded, it shows two short lines: the worst
+  frame budget in words with its Warning threshold and level word, and the total fix gain. Expanded,
+  it shows the same context, budget bars, worst viewpoints and gain as before. At 560×460 the first
+  critical group is now visible without scrolling (header ≤180 px from the tab top).
+
+### Info buttons everywhere
+
+- One ⓘ helper (`AuditorWindow.Info.cs`): an 18 px `miniButton` beside the short label, accessible
+  name "More: <parameter>"; pressing toggles the tooltip text under the row, pressing again hides it,
+  the setting value never changes, and the open state is session-only (nothing written per project).
+  The button glyph is a bold "i" — the editor font has no circled-i glyph (the before/after check
+  showed a box), so ⓘ itself could not be drawn.
+- Placed on: the Problems header and filters and the disabled toolbar action; Budgets (GPU, headset,
+  refresh rate, render scale, thresholds header); Light segments and the "Only marked" filter, the
+  Shadows segment panel; Heavy segments and "Only without LOD"; Lightmap "Problems only"; Profiler
+  frames/warm-up/compare; History scene picker; Viewpoints walls/over-budget filters — and, in the
+  smaller dialog variant, AutoOptimize preview (Balance, Hot spots) and FixConfirm group titles.
+  Errors, state banners, the unsaved-budgets mark and load corrections stay visible in place.
+
+### Keyboard, targets and clipped labels
+
+- Severity cards are real toggle buttons (Tab focus, Enter/Space) instead of a hand-caught MouseDown;
+  tint, bottom stripe, icon, count and the word "hidden" are unchanged. A caption that does not fit
+  at 560 px is ellipsised with the full caption (including the hidden state) in the tooltip.
+- Row actions (Fix / Fix all / Settings / re-check, copies rows, the selection-bar re-check) are at
+  least 22 px high; the group row grew from 26 to 30 px.
+- Tab names are short and symmetric: RU "Развёртка" for EN "Lightmap UVs", with the full names
+  ("Развёртка под свет" / "Lightmap UVs — UV unwrapping for lightmaps") in the tab tooltip. The count
+  stays only on Problems. No label is clipped at 560 px in either language (verified on the after set);
+  tabs wrapping to two rows remains the accepted behaviour.
+- Budget-bar text splitting was checked on the new before frames (`bars-zoom` crops): the fill edge
+  falls between glyphs, no letter is bisected, so the boundary was deliberately not shifted (task 5.3).
+
+### Tabs
+
+- Budgets: the "[Unsaved] Defaults / Save" bar is pinned at the bottom of the tab and does not scroll
+  away; the unsaved notice (full text in its tooltip) sits on that bar. Unsaved-edit mechanics and
+  validation are unchanged. Overview bars and the threshold table share one label column,
+  `min(210 px, 35 % of width)`.
+- History: at widths below 640 each point now takes two lines (date + critical/warning on top; info,
+  triangles, draw calls, texture memory and the note small underneath) instead of silently dropping
+  four columns. A/B toggles carry their header tips as accessible names. Trend captions wrap instead
+  of clipping at 560 px, and deltas now say "(better)/(worse)" in words next to the arrow and sign,
+  because the good direction depends on the metric (comparison rows and trend rows).
+- Viewpoints: the points table scrolls in its own bounded area (18 % of the window height, 64–140 px)
+  and the selected point's details plus the culprits list scroll in the pinned area under it — at
+  560×460 the details header and first blocks stay visible while the table scrolls. The two-column
+  threshold (720 px) and all detail content are unchanged.
+
+### Optimize preview and fix confirmation (presentation only)
+
+- Operation effects name only nonzero parts ("40 MB", "≈ 0.2 MB"); the ≈ prefix marks an approximate
+  estimate inline, exactness is the absence of the prefix, and overlap / prep-only are a short word
+  in the same row (full text in the tooltip) — the second reliability line under every operation is gone.
+- Group headers carry the operation count. Hot spots are deduplicated by place: the worst point of a
+  place is one row, the other points of the same place are named in one small line. The EN jump button
+  now says "Jump to worst point" (150 px). Preview behaviour (no-write analysis, total on its own row,
+  lighting confirmation, cancel) is unchanged; the auto-optimize and fixes test steps stay green.
+
+### Verification
+
+- New `polish340` test step: WCAG contrast ≥4.5:1 for TextCritical/TextWarning/TextOk, the link colour
+  and secondary text in both skins (dark 4.86–7.30:1, light 4.55–5.73:1 against the sampled editor
+  backgrounds #3C3C3C / #CBCBCB — no colour values had to change), the shared budget label column,
+  nonzero-only preview effects, and the short tab names / new string keys.
+- Before/after screenshot sets (`shots-before340`, `shots-after340`): same test scene and data,
+  sizes set in code (560×460 and 900×640), all eight tabs, first-run screen, optimize preview and fix
+  confirmation, RU/EN, dark fully and light in a separate run (skin switched before, restored after);
+  the after frames show 3.4.0.80 = `ToolVersion.Full`. Live-editor verification remains the owner's.
+
 ## 3.3.0 — safety and UX pass over the auditor (improve-auditor-safety-and-ux)
 
 ### Analysis without side effects (tasks 1.x)

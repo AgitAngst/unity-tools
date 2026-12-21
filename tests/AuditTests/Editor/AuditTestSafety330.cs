@@ -630,5 +630,128 @@ namespace AuditTestsEditor
             Check(cache.items.Count > 0 && watch.ElapsedMilliseconds < 5000,
                 "9.5 seed collection is non-empty and fast (" + cache.items.Count + " items, " + watch.ElapsedMilliseconds + " ms)");
         }
+
+        public static void RunPolish340()
+        {
+            Run("polish340", PolishChecks);
+        }
+
+        static double ContrastLum(Color c)
+        {
+            Func<float, float> f = v => v <= 0.03928f ? v / 12.92f : Mathf.Pow((v + 0.055f) / 1.055f, 2.4f);
+            return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
+        }
+
+        static double ContrastOf(Color text, Color bg)
+        {
+            double a = ContrastLum(text), b = ContrastLum(bg);
+            return (Math.Max(a, b) + 0.05) / (Math.Min(a, b) + 0.05);
+        }
+
+        static void PolishChecks()
+        {
+            // 1.x: text contrast >= 4.5:1 in both skins. Backgrounds are the editor's own window
+            // colours sampled from the 3.4.0 before/after screenshots (dark #3C3C3C, light #CBCBCB);
+            // the text colours are the production per-skin values.
+            var bgs = new[] { new Color32(0x3C, 0x3C, 0x3C, 0xFF), new Color32(0xCB, 0xCB, 0xCB, 0xFF) };
+            for (int skin = 0; skin < 2; skin++)
+            {
+                bool pro = skin == 0;
+                var pairs = new Dictionary<string, Color>
+                {
+                    { "TextCritical", AuditorWindow.TextCriticalFor(pro) },
+                    { "TextWarning", AuditorWindow.TextWarningFor(pro) },
+                    { "TextOk", AuditorWindow.TextOkFor(pro) },
+                    { "Link", AuditorWindow.LinkColorFor(pro) }
+                };
+                foreach (var pair in pairs)
+                {
+                    double ratio = ContrastOf(pair.Value, bgs[skin]);
+                    log.AppendLine("info: contrast " + (pro ? "dark" : "light") + " " + pair.Key + " = " + ratio.ToString("F2") + ":1");
+                    Check(ratio >= 4.5, "contrast " + (pro ? "dark" : "light") + " " + pair.Key + " >= 4.5:1 (" + ratio.ToString("F2") + ")");
+                }
+            }
+            // Secondary text (miniLabel): EditorStyles is empty in the batch editor, so the
+            // colours are the text-core pixels sampled from the 3.4.0 before screenshots
+            // (dark #D2D2D2, light #474747) against the same sampled backgrounds.
+            {
+                var secondary = new[] { new Color32(0xD2, 0xD2, 0xD2, 0xFF), new Color32(0x47, 0x47, 0x47, 0xFF) };
+                for (int skin = 0; skin < 2; skin++)
+                {
+                    double ratio = ContrastOf(secondary[skin], bgs[skin]);
+                    log.AppendLine("info: contrast secondary miniLabel (" + (skin == 0 ? "dark" : "light") + ") = " + ratio.ToString("F2") + ":1");
+                    Check(ratio >= 4.5, "contrast secondary text " + (skin == 0 ? "dark" : "light") + " >= 4.5:1 (" + ratio.ToString("F2") + ")");
+                }
+            }
+
+            // 2.x: one budget label column — min(LabelColumn, 35% of the width).
+            {
+                var budgetColumn = typeof(AuditorWindow).GetMethod("BudgetColumn", BindingFlags.NonPublic | BindingFlags.Static);
+                Check(budgetColumn != null, "BudgetColumn exists");
+                if (budgetColumn != null)
+                {
+                    float wide = (float)budgetColumn.Invoke(null, new object[] { 1000f });
+                    float narrow = (float)budgetColumn.Invoke(null, new object[] { 560f });
+                    Check(Mathf.Approximately(wide, 210f) && Mathf.Approximately(narrow, 196f),
+                        "budget label column is min(210, 35%) (" + wide + "/" + narrow + ")");
+                }
+            }
+
+            // 3.x: preview effect names only nonzero parts; approx is an inline prefix.
+            {
+                var gainText = typeof(AutoOptimizeWindow).GetMethod("GainText", BindingFlags.NonPublic | BindingFlags.Static,
+                    null, new[] { typeof(double), typeof(long), typeof(long), typeof(bool) }, null);
+                Check(gainText != null, "preview GainText(double,long,long,bool) exists");
+                if (gainText != null)
+                {
+                    var was = Strings.Current;
+                    Strings.Current = Lang.En;
+                    string mbOnly = (string)gainText.Invoke(null, new object[] { 40.0, 0L, 0L, false });
+                    string none = (string)gainText.Invoke(null, new object[] { 0.0, 0L, 0L, false });
+                    string approx = (string)gainText.Invoke(null, new object[] { 0.0, 5L, 0L, true });
+                    Strings.Current = was;
+                    Check(mbOnly.Contains("40") && !mbOnly.Contains("draw calls") && !mbOnly.Contains("tris"),
+                        "effect names only the nonzero part (" + mbOnly + ")");
+                    Check(none == "-" || none == "—", "empty effect is a dash (" + none + ")");
+                    Check(approx.StartsWith("≈") && approx.Contains("5"), "approx is an inline prefix (" + approx + ")");
+                }
+            }
+
+            // 4.x: short symmetric tab name, full name kept; new polish keys present in both languages.
+            {
+                var was = Strings.Current;
+                Strings.Current = Lang.Ru;
+                string ru = Strings.Get("ui.tab.lightmap");
+                string ruFull = Strings.Get("ui.tab.lightmap.full");
+                Strings.Current = Lang.En;
+                string en = Strings.Get("ui.tab.lightmap");
+                string enFull = Strings.Get("ui.tab.lightmap.full");
+                Strings.Current = was;
+                Check(ru == "Развёртка" && en == "Lightmap UVs" && ruFull.Length > ru.Length && enFull.Length > en.Length,
+                    "lightmap tab is short in both languages with the full name kept (" + ru + "/" + en + ")");
+                var keys = new[]
+                {
+                    "ui.info.more", "ui.start.scope.here", "ui.start.run.here", "ui.problems.header.tip",
+                    "ui.problems.filters.tip", "ui.problems.summary.noFrame", "ui.budgets.tip", "ui.lm.onlyProblems.tip",
+                    "ui.lt.onlyMarked.tip", "ui.lt.seg.info", "ui.hv.onlyNoLod.tip", "ui.hv.seg.info",
+                    "ui.prof.frames.tip", "ui.prof.warmup.tip", "ui.prof.compare.tip", "ui.vp.filters.tip",
+                    "ui.sh.info", "ui.h.point2", "ui.h.better", "ui.h.worse", "ui.auto.gain.mb", "ui.auto.gain.dc",
+                    "ui.auto.gain.tris", "ui.auto.group.count", "ui.auto.hotspots.tip", "ui.auto.hotspots.also",
+                    "ui.auto.profile.tip", "ui.fix.groupScene.tip", "ui.fix.groupAssets.tip",
+                    "ui.auto.conflictShort", "ui.auto.prepShort"
+                };
+                bool all = true;
+                foreach (var k in keys) all &= Strings.Has(k);
+                Check(all, "all polish string keys exist (RU+EN table)");
+            }
+
+            // 5.x: the Problems header preference stays keyed per project (default flipped to
+            // folded in 3.4.0; a stored choice is still respected).
+            {
+                var pref = (string)typeof(AuditorWindow).GetProperty("ProblemsHeaderPref",
+                    BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
+                Check(pref.Contains(PlayerSettings.productGUID.ToString()), "problems header pref is keyed per project");
+            }
+        }
     }
 }

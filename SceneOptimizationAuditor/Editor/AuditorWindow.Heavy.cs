@@ -45,7 +45,9 @@ namespace UnityTools.SceneOptimization
             EditorGUI.EndDisabledGroup();
             GUILayout.FlexibleSpace();
             hvOnlyNoLod = GUILayout.Toggle(hvOnlyNoLod, Strings.Get("ui.hv.onlyNoLod"), EditorStyles.toolbarButton, GUILayout.ExpandWidth(false));
+            InfoButton("heavy.onlyNoLod", Strings.Get("ui.hv.onlyNoLod"));
             EditorGUILayout.EndHorizontal();
+            InfoText("heavy.onlyNoLod", "ui.hv.onlyNoLod.tip");
 
             if (hvReport == null)
             {
@@ -58,7 +60,7 @@ namespace UnityTools.SceneOptimization
                 .Select(k => new GUIContent(Strings.Get(k), Strings.Get("ui.hv.seg.tip"))).ToArray();
             string summary = r.sources.Count == 0 ? Strings.Get("ui.hv.none")
                 : Strings.Format("ui.hv.summary." + hvMeasure, FormatNumber(r.sources.Count), Math.Min(10, r.sources.Count), FormatNumber(Math.Round(r.TopShare(hvMeasure, 10) * 100.0)));
-            int measure = SegmentRow(hvMeasure, labels, summary, Strings.Get("ui.hv.sub"));
+            int measure = SegmentRow(hvMeasure, labels, summary, Strings.Get("ui.hv.sub"), "heavy.seg", "ui.hv.seg.info", Strings.Get("ui.tab.heavy"));
             if (measure != hvMeasure)
             {
                 hvMeasure = measure;

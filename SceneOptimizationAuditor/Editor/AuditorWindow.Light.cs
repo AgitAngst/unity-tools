@@ -63,7 +63,7 @@ namespace UnityTools.SceneOptimization
                 .Select(k => new GUIContent(Strings.Get(k), Strings.Get("ui.lt.seg.tip"))).ToArray();
             string summary, sub, footer;
             LightTexts(out summary, out sub, out footer);
-            int seg = SegmentRow(ltSeg, labels, summary, sub);
+            int seg = SegmentRow(ltSeg, labels, summary, sub, "light.seg", "ui.lt.seg.info", Strings.Get("ui.tab.light"));
             if (seg != ltSeg)
             {
                 ltSeg = seg;
@@ -100,7 +100,7 @@ namespace UnityTools.SceneOptimization
             var open = new GUIContent(Strings.Get("ui.lt.openLighting"), Strings.Get("ui.lt.openLighting.tip"));
             var marked = new GUIContent(Strings.Get("ui.lt.onlyMarked"));
             var button = EditorStyles.toolbarButton;
-            bool twoRows = button.CalcSize(check).x + button.CalcSize(toProbes).x + button.CalcSize(open).x + button.CalcSize(marked).x + 24f > position.width;
+            bool twoRows = button.CalcSize(check).x + button.CalcSize(toProbes).x + button.CalcSize(open).x + button.CalcSize(marked).x + 46f > position.width;
 
             EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
             if (GUILayout.Button(check, button, GUILayout.ExpandWidth(false)))
@@ -122,7 +122,9 @@ namespace UnityTools.SceneOptimization
                 OpenSettings(SceneAuditor.LightingWindow);
             GUILayout.FlexibleSpace();
             ltOnlyMarked = GUILayout.Toggle(ltOnlyMarked, marked, button, GUILayout.ExpandWidth(false));
+            InfoButton("light.onlyMarked", Strings.Get("ui.lt.onlyMarked"));
             EditorGUILayout.EndHorizontal();
+            InfoText("light.onlyMarked", "ui.lt.onlyMarked.tip");
         }
 
         void DrawLightEmpty()

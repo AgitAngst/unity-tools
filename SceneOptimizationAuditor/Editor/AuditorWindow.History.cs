@@ -73,7 +73,11 @@ namespace UnityTools.SceneOptimization
             EditorGUILayout.BeginHorizontal();
             GUILayout.Space(8f);
             EditorGUILayout.BeginVertical();
-            GUILayout.Label(Strings.Get("ui.h.title"), EditorStyles.boldLabel);
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Label(Strings.Get("ui.h.title"), EditorStyles.boldLabel, GUILayout.ExpandWidth(false));
+            InfoButton("history.scene", Strings.Get("ui.h.scene"));
+            EditorGUILayout.EndHorizontal();
+            InfoText("history.scene", "ui.h.scene.tip");
             GUILayout.Label(Strings.Get("ui.h.intro"), wrapMini);
             GUILayout.Space(4f);
 
@@ -203,8 +207,11 @@ namespace UnityTools.SceneOptimization
         {
             var rect = EditorGUILayout.GetControlRect(false, 34f);
             float labelWidth = Mathf.Min(LabelColumn, rect.width * 0.35f);
-            const float valueWidth = 150f;
-            GUI.Label(new Rect(rect.x, rect.y, labelWidth, rect.height), Strings.Get(key));
+            const float valueWidth = 158f;
+            // Wrapped (3.4.0): at 560 px the 35% column cut long labels mid-word («…вся сцена (LO»);
+            // a word wrap keeps every caption whole inside the trend row height.
+            var labelStyle = new GUIStyle(EditorStyles.label) { wordWrap = true };
+            GUI.Label(new Rect(rect.x, rect.y, labelWidth, rect.height), Strings.Get(key), labelStyle);
             var area = new Rect(rect.x + labelWidth, rect.y + 2f, Mathf.Max(40f, rect.width - labelWidth - valueWidth - 6f), rect.height - 4f);
             if (Event.current.type == EventType.Repaint)
             {
@@ -248,8 +255,10 @@ namespace UnityTools.SceneOptimization
                 bool better = higherIsBetter ? delta > 0 : delta < 0;
                 var style = new GUIStyle(EditorStyles.miniLabel);
                 style.normal.textColor = better ? TextOk : TextCritical;
+                // Arrow, signed number and the word — without the sinceA prefix, which at 560 px
+                // pushed the word off the right edge; the full phrase stays in the tooltip.
                 GUI.Label(new Rect(valueRect.x, valueRect.y + rect.height / 2f, valueRect.width, rect.height / 2f),
-                    new GUIContent(Strings.Format("ui.h.sinceA", DeltaText(delta)), Strings.Get("ui.h.sinceA.tip")), style);
+                    new GUIContent(DeltaText(delta) + " (" + Strings.Get(better ? "ui.h.better" : "ui.h.worse") + ")", Strings.Get("ui.h.sinceA.tip")), style);
             }
         }
 
@@ -276,19 +285,22 @@ namespace UnityTools.SceneOptimization
                 GUI.Label(new Rect(hx, head.y, columns[c], head.height), new GUIContent(heads[c], tips[c]), EditorStyles.miniBoldLabel);
                 hx += columns[c];
             }
-            GUI.Label(new Rect(hx, head.y, Mathf.Max(0f, head.xMax - hx), head.height), Strings.Get("ui.h.col.note"), EditorStyles.miniBoldLabel);
+            if (!narrow)
+                GUI.Label(new Rect(hx, head.y, Mathf.Max(0f, head.xMax - hx), head.height), Strings.Get("ui.h.col.note"), EditorStyles.miniBoldLabel);
 
-            // Newest first.
+            // Newest first. Narrow (3.4.0): two lines per point — date and critical/warning on top,
+            // info, triangles, draw calls, texture memory and the note small underneath — so no
+            // column is silently dropped. A/B carry their header tips as accessible names.
             for (int i = points.Count - 1; i >= 0; i--)
             {
                 var p = points[i];
-                var rect = EditorGUILayout.GetControlRect(false, 22f);
+                var rect = EditorGUILayout.GetControlRect(false, narrow ? 38f : 22f);
                 if (Event.current.type == EventType.Repaint && (points.Count - 1 - i) % 2 == 1)
                     EditorGUI.DrawRect(rect, EditorGUIUtility.isProSkin ? new Color(1f, 1f, 1f, 0.04f) : new Color(0f, 0f, 0f, 0.07f));
                 float x = rect.x;
-                if (GUI.Toggle(new Rect(x + 3f, rect.y + 3f, 16f, 16f), histA == i, GUIContent.none) && histA != i) histA = i;
+                if (GUI.Toggle(new Rect(x + 3f, rect.y + 3f, 16f, 16f), histA == i, new GUIContent("", Strings.Get("ui.h.col.a.tip"))) && histA != i) histA = i;
                 x += columns[0];
-                if (GUI.Toggle(new Rect(x + 3f, rect.y + 3f, 16f, 16f), histB == i, GUIContent.none) && histB != i) histB = i;
+                if (GUI.Toggle(new Rect(x + 3f, rect.y + 3f, 16f, 16f), histB == i, new GUIContent("", Strings.Get("ui.h.col.b.tip"))) && histB != i) histB = i;
                 x += columns[1];
                 var cells = narrow
                     ? new[] { DateText(p.Time), FormatNumber(p.critical), FormatNumber(p.warning) }
@@ -302,7 +314,18 @@ namespace UnityTools.SceneOptimization
                     GUI.Label(new Rect(x, rect.y + 3f, columns[c + 2], 16f), cells[c]);
                     x += columns[c + 2];
                 }
-                GUI.Label(new Rect(x, rect.y + 3f, Mathf.Max(0f, rect.xMax - x), 16f), new GUIContent(p.note, p.note), EditorStyles.miniLabel);
+                if (narrow)
+                {
+                    var second = Strings.Format("ui.h.point2", FormatNumber(p.info), FormatNumber(p.sceneTris),
+                        FormatNumber(p.drawCalls), FormatNumber(p.textureMemoryMB)) +
+                        (p.note.Length > 0 ? " · " + p.note : "");
+                    GUI.Label(new Rect(rect.x + 44f, rect.y + 20f, Mathf.Max(0f, rect.xMax - rect.x - 52f), 16f),
+                        new GUIContent(second, second), EditorStyles.miniLabel);
+                }
+                else
+                {
+                    GUI.Label(new Rect(x, rect.y + 3f, Mathf.Max(0f, rect.xMax - x), 16f), new GUIContent(p.note, p.note), EditorStyles.miniLabel);
+                }
             }
         }
 
@@ -425,8 +448,15 @@ namespace UnityTools.SceneOptimization
             double delta = b - a;
             if (Math.Abs(delta) < 0.0001) return;
             var style = new GUIStyle(EditorStyles.label);
-            if (higherIsBetter.HasValue) style.normal.textColor = (higherIsBetter.Value ? delta > 0 : delta < 0) ? TextOk : TextCritical;
-            GUI.Label(new Rect(x + 186f, rect.y, Mathf.Max(0f, rect.xMax - x - 186f), rect.height), DeltaText(delta), style);
+            string deltaText = DeltaText(delta);
+            if (higherIsBetter.HasValue)
+            {
+                bool better = higherIsBetter.Value ? delta > 0 : delta < 0;
+                style.normal.textColor = better ? TextOk : TextCritical;
+                // The arrow alone does not say whether the change is good (it depends on the metric).
+                deltaText += " (" + Strings.Get(better ? "ui.h.better" : "ui.h.worse") + ")";
+            }
+            GUI.Label(new Rect(x + 186f, rect.y, Mathf.Max(0f, rect.xMax - x - 186f), rect.height), deltaText, style);
         }
 
         bool ProblemList(string title, List<string> problems, bool open)

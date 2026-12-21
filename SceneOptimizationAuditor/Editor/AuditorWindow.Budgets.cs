@@ -1,3 +1,4 @@
+using System;
 using System.Linq;
 using UnityEditor;
 using UnityEngine;
@@ -101,41 +102,116 @@ namespace UnityTools.SceneOptimization
             EditorGUILayout.EndHorizontal();
         }
 
+        bool budgetsUnsavedNow;
+
+        // One label column for the overview bars and the threshold table (3.4.0): at most
+        // LabelColumn, at most 35% of the width — the two verticals now agree at every width.
+        static float BudgetColumn(float width)
+        {
+            return Mathf.Min(LabelColumn, width * 0.35f);
+        }
+
+        // The tab body scrolls; the bar with the unsaved notice, Defaults and Save is pinned at
+        // the bottom of the tab area (3.4.0), like the window run bar under it.
+        [NonSerialized] float budgetsTopY = 86f;
+
         void DrawBudgetsTab()
         {
+            // The body scrolls in the flow under the toolbar/tabs; the bar is pinned at the
+            // bottom of the tab area (3.4.0). The body's top offset is measured on Repaint
+            // passes only (GetLastRect is unreliable on Layout) and reused on Layout passes.
+            if (Event.current.type == EventType.Repaint)
+                budgetsTopY = GUILayoutUtility.GetLastRect().yMax + 4f;
+            float areaH = Mathf.Max(0f, position.height - RunBarActualHeight);
+            const float barH = 40f;
+            float bodyH = Mathf.Max(60f, areaH - budgetsTopY - barH);
+            // Body and bar are explicit areas under the toolbar/tabs flow (3.4.0); the bar's
+            // solid underlay covers any row the scroll view paints past its rect.
+            GUILayout.BeginArea(new Rect(0f, budgetsTopY, position.width, bodyH));
+            pageScroll = EditorGUILayout.BeginScrollView(pageScroll);
+            DrawBudgetsBody();
+            EditorGUILayout.EndScrollView();
+            GUILayout.EndArea();
+
+            var bar = new Rect(0f, areaH - barH, position.width, barH);
+            if (Event.current.type == EventType.Repaint)
+            {
+                EditorGUI.DrawRect(bar, EditorGUIUtility.isProSkin ? new Color(0.235f, 0.235f, 0.235f, 1f) : new Color(0.796f, 0.796f, 0.796f, 1f));
+                EditorStyles.toolbar.Draw(bar, false, false, false, false);
+                EditorGUI.DrawRect(new Rect(bar.x, bar.y, bar.width, 1f), BarLine);
+            }
+            GUILayout.BeginArea(bar);
+            GUILayout.Space(8f);
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Space(8f);
+            if (budgetsUnsavedNow)
+                GUILayout.Label(new GUIContent(Strings.Get("ui.budgets.unsaved"), Strings.Get("ui.budgets.unsaved.note")), EditorStyles.boldLabel, GUILayout.ExpandWidth(false));
+            GUILayout.FlexibleSpace();
+            if (GUILayout.Button(new GUIContent(Strings.Get("ui.budgets.reset"), Strings.Get("ui.budgets.reset.tip")), GUILayout.Width(130f), GUILayout.Height(24f)))
+                budgets = VRBudgets.DefaultsFor(budgets.targetGpu, budgets.targetHeadset, budgets.refreshRate, budgets.renderScale);
+            if (GUILayout.Button(Strings.Get("ui.budgets.save"), GUILayout.Width(130f), GUILayout.Height(24f)))
+            {
+                bool saved;
+                try { saved = budgets.Save(); }
+                catch (System.Exception e)
+                {
+                    saved = false;
+                    Debug.LogError("[SceneAudit] Could not save budgets: " + e.Message);
+                }
+                if (saved)
+                {
+                    budgetsSavedJson = JsonUtility.ToJson(budgets, true);
+                    budgetsKeptJson = budgetsSavedJson;
+                    budgetsKeptUnsaved = false;
+                    budgetsUnsavedNow = false;
+                }
+                else
+                {
+                    EditorUtility.DisplayDialog(Strings.Get("ui.budgets"),
+                        Strings.Format("ui.budgets.saveError", VRBudgets.FilePath), Strings.Get("ui.fix.ok"));
+                }
+            }
+            GUILayout.Space(8f);
+            EditorGUILayout.EndHorizontal();
+            GUILayout.EndArea();
+        }
+
+        void DrawBudgetsBody()
+        {
             // Corrections named on load and the unsaved mark (3.3.0); edits are kept in the window
-            // state so a script reload brings them back still marked unsaved.
+            // state so a script reload brings them back still marked unsaved. The unsaved notice
+            // itself moved to the pinned bar under the body (3.4.0).
             // Load corrections stay visible until the next successful Save (Save revalidates and
             // clears them) — clearing them here would erase the text within the same OnGUI pass.
             if (budgets.loadCorrections != null && budgets.loadCorrections.Count > 0)
                 GUILayout.Label(Strings.Format("ui.budgets.corrected", string.Join(", ", budgets.loadCorrections.ToArray())), wrapMini);
             bool unsavedNow = budgetsSavedJson.Length > 0 && JsonUtility.ToJson(budgets, true) != budgetsSavedJson;
+            budgetsUnsavedNow = unsavedNow;
             budgets.editsUnsaved = unsavedNow;
             budgetsKeptUnsaved = unsavedNow;
-            if (unsavedNow)
-            {
-                budgetsKeptJson = JsonUtility.ToJson(budgets, true);
-                EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
-                GUILayout.Label(Strings.Get("ui.budgets.unsaved"), EditorStyles.boldLabel, GUILayout.ExpandWidth(false));
-                GUILayout.Label(Strings.Get("ui.budgets.unsaved.note"), wrapMini);
-                EditorGUILayout.EndHorizontal();
-            }
+            if (unsavedNow) budgetsKeptJson = JsonUtility.ToJson(budgets, true);
             if (result != null)
             {
                 SectionTitle(Strings.Get("ui.budgetOverview"));
                 DrawBudgetBars(true);
                 GUILayout.Space(10f);
             }
-            SectionTitle(Strings.Get("ui.budgets"));
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Space(8f);
+            GUILayout.Label(Strings.Get("ui.budgets"), EditorStyles.boldLabel, GUILayout.ExpandWidth(false));
+            InfoButton("budgets.thresholds", Strings.Get("ui.budgets"));
+            EditorGUILayout.EndHorizontal();
+            InfoText("budgets.thresholds", "ui.budgets.tip");
             EditorGUILayout.BeginHorizontal();
             GUILayout.Space(8f);
             EditorGUILayout.BeginVertical();
             DrawGpuRow();
             DrawHeadsetRows();
             var head = EditorGUILayout.GetControlRect();
-            float column = (head.width - LabelColumn) / 2f;
-            GUI.Label(new Rect(head.x + LabelColumn, head.y, column, head.height), Strings.Get("ui.budgets.warning"), EditorStyles.miniBoldLabel);
-            GUI.Label(new Rect(head.x + LabelColumn + column, head.y, column, head.height), Strings.Get("ui.budgets.critical"), EditorStyles.miniBoldLabel);
+            float labelCol = BudgetColumn(head.width);
+            float column = (head.width - labelCol) / 2f;
+            GUI.Label(new Rect(head.x + labelCol, head.y, column, head.height), Strings.Get("ui.budgets.warning"), EditorStyles.miniBoldLabel);
+            GUI.Label(new Rect(head.x + labelCol + column, head.y, column, head.height), Strings.Get("ui.budgets.critical"), EditorStyles.miniBoldLabel);
 
             IntPair("ui.b.drawCalls", ref budgets.drawCallsWarning, ref budgets.drawCallsCritical);
             IntPair("ui.b.sceneTris", ref budgets.sceneTrisWarning, ref budgets.sceneTrisCritical);
@@ -153,32 +229,6 @@ namespace UnityTools.SceneOptimization
 
             GUILayout.Space(4f);
             GUILayout.Label(VRBudgets.FileExists ? Strings.Format("ui.budgets.file", VRBudgets.FilePath) : Strings.Get("ui.budgets.defaults.note"), wrapMini);
-            EditorGUILayout.BeginHorizontal();
-            GUILayout.FlexibleSpace();
-            if (GUILayout.Button(new GUIContent(Strings.Get("ui.budgets.reset"), Strings.Get("ui.budgets.reset.tip")), GUILayout.Width(130f)))
-                budgets = VRBudgets.DefaultsFor(budgets.targetGpu, budgets.targetHeadset, budgets.refreshRate, budgets.renderScale);
-            if (GUILayout.Button(Strings.Get("ui.budgets.save"), GUILayout.Width(130f)))
-            {
-                bool saved;
-                try { saved = budgets.Save(); }
-                catch (System.Exception e)
-                {
-                    saved = false;
-                    Debug.LogError("[SceneAudit] Could not save budgets: " + e.Message);
-                }
-                if (saved)
-                {
-                    budgetsSavedJson = JsonUtility.ToJson(budgets, true);
-                    budgetsKeptJson = budgetsSavedJson;
-                    budgetsKeptUnsaved = false;
-                }
-                else
-                {
-                    EditorUtility.DisplayDialog(Strings.Get("ui.budgets"),
-                        Strings.Format("ui.budgets.saveError", VRBudgets.FilePath), Strings.Get("ui.fix.ok"));
-                }
-            }
-            EditorGUILayout.EndHorizontal();
             GUILayout.Label(Strings.Get("ui.budgets.rerun"), wrapMini);
             EditorGUILayout.EndVertical();
             GUILayout.Space(8f);
@@ -192,19 +242,22 @@ namespace UnityTools.SceneOptimization
         void DrawGpuRow()
         {
             var rect = EditorGUILayout.GetControlRect();
-            EditorGUI.LabelField(new Rect(rect.x, rect.y, LabelColumn, rect.height), new GUIContent(Strings.Get("ui.gpu"), Strings.Get("ui.gpu.tip")));
+            float col = BudgetColumn(rect.width);
+            EditorGUI.LabelField(new Rect(rect.x, rect.y, col - 22f, rect.height), new GUIContent(Strings.Get("ui.gpu"), Strings.Get("ui.gpu.tip")));
+            InfoButton(new Rect(rect.x + col - 22f, rect.y + 1f, 18f, 18f), "budgets.gpu", Strings.Get("ui.gpu"));
             var options = VRBudgets.Gpus.Select(g => Strings.Format("ui.gpu.item", g.name, g.memoryGB)).ToArray();
             int index = System.Array.FindIndex(VRBudgets.Gpus, g => g.id == budgets.targetGpu);
-            float width = Mathf.Min(220f, rect.width - LabelColumn);
-            int chosen = EditorGUI.Popup(new Rect(rect.x + LabelColumn, rect.y, width, rect.height), index, options);
+            float width = Mathf.Min(220f, rect.width - col);
+            int chosen = EditorGUI.Popup(new Rect(rect.x + col, rect.y, width, rect.height), index, options);
             if (chosen != index && chosen >= 0) budgets.ApplyGpu(VRBudgets.Gpus[chosen].id);
             if (budgets.IsCustom)
-                GUI.Label(new Rect(rect.x + LabelColumn + width + 8f, rect.y, rect.width - LabelColumn - width - 8f, rect.height),
+                GUI.Label(new Rect(rect.x + col + width + 8f, rect.y, rect.width - col - width - 8f, rect.height),
                     new GUIContent(Strings.Get("ui.gpu.custom"), Strings.Get("ui.gpu.custom.tip")), EditorStyles.miniLabel);
             EditorGUILayout.BeginHorizontal();
-            GUILayout.Space(LabelColumn);
+            GUILayout.Space(col);
             GUILayout.Label(Strings.Get("ui.gpu.note"), wrapMini);
             EditorGUILayout.EndHorizontal();
+            InfoText("budgets.gpu", "ui.gpu.tip");
             GUILayout.Space(4f);
         }
 
@@ -214,36 +267,43 @@ namespace UnityTools.SceneOptimization
             var h = budgets.Headset;
             float width = 0f;
             var rect = EditorGUILayout.GetControlRect();
-            EditorGUI.LabelField(new Rect(rect.x, rect.y, LabelColumn, rect.height), new GUIContent(Strings.Get("ui.hs"), Strings.Get("ui.hs.tip")));
-            width = Mathf.Min(220f, rect.width - LabelColumn);
+            float col = BudgetColumn(rect.width);
+            EditorGUI.LabelField(new Rect(rect.x, rect.y, col - 22f, rect.height), new GUIContent(Strings.Get("ui.hs"), Strings.Get("ui.hs.tip")));
+            InfoButton(new Rect(rect.x + col - 22f, rect.y + 1f, 18f, 18f), "budgets.headset", Strings.Get("ui.hs"));
+            width = Mathf.Min(220f, rect.width - col);
             int index = System.Array.FindIndex(VRBudgets.Headsets, x => x.id == h.id);
-            int chosen = EditorGUI.Popup(new Rect(rect.x + LabelColumn, rect.y, width, rect.height), index, VRBudgets.Headsets.Select(x => x.name).ToArray());
+            int chosen = EditorGUI.Popup(new Rect(rect.x + col, rect.y, width, rect.height), index, VRBudgets.Headsets.Select(x => x.name).ToArray());
             if (chosen != index && chosen >= 0)
             {
                 var next = VRBudgets.Headsets[chosen];
                 budgets.ApplyHeadset(next.id, budgets.refreshRate, budgets.renderScale);
             }
             if (budgets.HeadsetCustom)
-                GUI.Label(new Rect(rect.x + LabelColumn + width + 8f, rect.y, rect.width - LabelColumn - width - 8f, rect.height),
+                GUI.Label(new Rect(rect.x + col + width + 8f, rect.y, rect.width - col - width - 8f, rect.height),
                     new GUIContent(Strings.Get("ui.gpu.custom"), Strings.Get("ui.hs.custom.tip")), EditorStyles.miniLabel);
+            InfoText("budgets.headset", "ui.hs.tip");
 
             h = budgets.Headset;
             rect = EditorGUILayout.GetControlRect();
-            EditorGUI.LabelField(new Rect(rect.x, rect.y, LabelColumn, rect.height), new GUIContent(Strings.Get("ui.hs.rate"), Strings.Get("ui.hs.rate.tip")));
+            EditorGUI.LabelField(new Rect(rect.x, rect.y, col - 22f, rect.height), new GUIContent(Strings.Get("ui.hs.rate"), Strings.Get("ui.hs.rate.tip")));
+            InfoButton(new Rect(rect.x + col - 22f, rect.y + 1f, 18f, 18f), "budgets.rate", Strings.Get("ui.hs.rate"));
             int rateIndex = System.Array.IndexOf(h.rates, budgets.refreshRate);
             EditorGUI.BeginDisabledGroup(h.rates.Length < 2);
-            int rate = EditorGUI.Popup(new Rect(rect.x + LabelColumn, rect.y, width, rect.height), rateIndex,
+            int rate = EditorGUI.Popup(new Rect(rect.x + col, rect.y, width, rect.height), rateIndex,
                 h.rates.Select(r => Strings.Format("ui.hs.hz", r)).ToArray());
             EditorGUI.EndDisabledGroup();
             if (rate != rateIndex && rate >= 0) budgets.ApplyHeadset(h.id, h.rates[rate], budgets.renderScale);
+            InfoText("budgets.rate", "ui.hs.rate.tip");
 
             rect = EditorGUILayout.GetControlRect();
-            EditorGUI.LabelField(new Rect(rect.x, rect.y, LabelColumn, rect.height), new GUIContent(Strings.Get("ui.hs.scale"), Strings.Get("ui.hs.scale.tip")));
-            int scale = EditorGUI.DelayedIntField(new Rect(rect.x + LabelColumn, rect.y, 70f, rect.height), budgets.renderScale);
+            EditorGUI.LabelField(new Rect(rect.x, rect.y, col - 22f, rect.height), new GUIContent(Strings.Get("ui.hs.scale"), Strings.Get("ui.hs.scale.tip")));
+            InfoButton(new Rect(rect.x + col - 22f, rect.y + 1f, 18f, 18f), "budgets.scale", Strings.Get("ui.hs.scale"));
+            int scale = EditorGUI.DelayedIntField(new Rect(rect.x + col, rect.y, 70f, rect.height), budgets.renderScale);
             if (scale != budgets.renderScale) budgets.ApplyHeadset(h.id, budgets.refreshRate, scale);
+            InfoText("budgets.scale", "ui.hs.scale.tip");
 
             EditorGUILayout.BeginHorizontal();
-            GUILayout.Space(LabelColumn);
+            GUILayout.Space(col);
             var note = Strings.Format("ui.hs.note", FormatNumber(budgets.RenderWidth), FormatNumber(budgets.RenderHeight), budgets.refreshRate,
                 FormatNumber(VRBudgets.FrameCriticalFor(budgets.refreshRate)), FormatNumber(System.Math.Round(budgets.PixelFactor, 1)));
             // In the note, not beside the rate: a narrow window has no room there.
@@ -326,27 +386,30 @@ namespace UnityTools.SceneOptimization
         void IntPair(string key, ref int warning, ref int critical)
         {
             var rect = EditorGUILayout.GetControlRect();
-            float column = (rect.width - LabelColumn) / 2f;
-            EditorGUI.LabelField(new Rect(rect.x, rect.y, LabelColumn, rect.height), Strings.Get(key));
-            warning = Mathf.Max(0, EditorGUI.IntField(new Rect(rect.x + LabelColumn, rect.y, column - 4f, rect.height), warning));
-            critical = Mathf.Max(warning, EditorGUI.IntField(new Rect(rect.x + LabelColumn + column, rect.y, column - 4f, rect.height), critical));
+            float col = BudgetColumn(rect.width);
+            float column = (rect.width - col) / 2f;
+            EditorGUI.LabelField(new Rect(rect.x, rect.y, col, rect.height), Strings.Get(key));
+            warning = Mathf.Max(0, EditorGUI.IntField(new Rect(rect.x + col, rect.y, column - 4f, rect.height), warning));
+            critical = Mathf.Max(warning, EditorGUI.IntField(new Rect(rect.x + col + column, rect.y, column - 4f, rect.height), critical));
         }
 
         void FloatPair(string key, ref float warning, ref float critical)
         {
             var rect = EditorGUILayout.GetControlRect();
-            float column = (rect.width - LabelColumn) / 2f;
-            EditorGUI.LabelField(new Rect(rect.x, rect.y, LabelColumn, rect.height), Strings.Get(key));
-            warning = Mathf.Max(0f, EditorGUI.FloatField(new Rect(rect.x + LabelColumn, rect.y, column - 4f, rect.height), warning));
-            critical = Mathf.Max(warning, EditorGUI.FloatField(new Rect(rect.x + LabelColumn + column, rect.y, column - 4f, rect.height), critical));
+            float col = BudgetColumn(rect.width);
+            float column = (rect.width - col) / 2f;
+            EditorGUI.LabelField(new Rect(rect.x, rect.y, col, rect.height), Strings.Get(key));
+            warning = Mathf.Max(0f, EditorGUI.FloatField(new Rect(rect.x + col, rect.y, column - 4f, rect.height), warning));
+            critical = Mathf.Max(warning, EditorGUI.FloatField(new Rect(rect.x + col + column, rect.y, column - 4f, rect.height), critical));
         }
 
         void IntSingle(string key, ref int value)
         {
             var rect = EditorGUILayout.GetControlRect();
-            float column = (rect.width - LabelColumn) / 2f;
-            EditorGUI.LabelField(new Rect(rect.x, rect.y, LabelColumn, rect.height), Strings.Get(key));
-            value = Mathf.Max(0, EditorGUI.IntField(new Rect(rect.x + LabelColumn, rect.y, column - 4f, rect.height), value));
+            float col = BudgetColumn(rect.width);
+            float column = (rect.width - col) / 2f;
+            EditorGUI.LabelField(new Rect(rect.x, rect.y, col, rect.height), Strings.Get(key));
+            value = Mathf.Max(0, EditorGUI.IntField(new Rect(rect.x + col, rect.y, column - 4f, rect.height), value));
         }
     }
 }

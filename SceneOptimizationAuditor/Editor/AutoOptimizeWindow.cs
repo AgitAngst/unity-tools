@@ -22,6 +22,29 @@ namespace UnityTools.SceneOptimization
         VRBudgets budgets;
         readonly Dictionary<string, bool> collapsedGroups = new Dictionary<string, bool>();
         readonly HashSet<string> prepExpanded = new HashSet<string>();
+        // The smaller ⓘ variant for this dialog (3.4.0): session-only open state, same behaviour
+        // as in the main window; errors and refusals stay visible and are never behind an ⓘ.
+        readonly HashSet<string> infoOpen = new HashSet<string>();
+        [NonSerialized] GUIStyle infoButtonStyle;
+
+        bool InfoButton(string id, string paramText)
+        {
+            if (infoButtonStyle == null)
+                infoButtonStyle = new GUIStyle(EditorStyles.miniButton) { fontStyle = FontStyle.Bold, fontSize = 11 };
+            bool open = infoOpen.Contains(id);
+            if (GUILayout.Button(new GUIContent("i", Strings.Format("ui.info.more", paramText)), infoButtonStyle, GUILayout.Width(18f), GUILayout.Height(18f)))
+            {
+                if (open) infoOpen.Remove(id); else infoOpen.Add(id);
+                open = !open;
+            }
+            return open;
+        }
+
+        void InfoText(string id, string textKey)
+        {
+            if (!infoOpen.Contains(id)) return;
+            EditorGUILayout.LabelField(Strings.Get(textKey), wrapMini);
+        }
         Action onDone;
         Vector2 scroll;
         bool lightingConfirmed;
@@ -85,7 +108,9 @@ namespace UnityTools.SceneOptimization
                     Rebuild();
                 }
             }
+            InfoButton("auto.profile", Strings.Get("ui.auto.profile"));
             EditorGUILayout.EndHorizontal();
+            InfoText("auto.profile", "ui.auto.profile.tip");
             EditorGUILayout.LabelField(Strings.Get("ui.auto.profile.note"), wrapMini);
 
             DrawHotspots();
@@ -101,7 +126,7 @@ namespace UnityTools.SceneOptimization
                 bool openGroup;
                 if (!collapsedGroups.TryGetValue(groupKey, out openGroup)) openGroup = true;
                 EditorGUILayout.BeginHorizontal();
-                bool nowOpen = EditorGUILayout.Foldout(openGroup, Strings.Get("ui.auto.kind." + kind), true, EditorStyles.boldLabel);
+                bool nowOpen = EditorGUILayout.Foldout(openGroup, Strings.Format("ui.auto.group.count", Strings.Get("ui.auto.kind." + kind), inGroup.Count), true, EditorStyles.boldLabel);
                 if (nowOpen != openGroup) { collapsedGroups[groupKey] = nowOpen; openGroup = nowOpen; }
                 GUILayout.FlexibleSpace();
                 if (GUILayout.Button(Strings.Get("ui.auto.group.toggleAll"), EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
@@ -228,24 +253,37 @@ namespace UnityTools.SceneOptimization
         void DrawHotspots()
         {
             EditorGUILayout.Space();
-            EditorGUILayout.LabelField(Strings.Get("ui.auto.hotspots"), EditorStyles.boldLabel);
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Label(Strings.Get("ui.auto.hotspots"), EditorStyles.boldLabel, GUILayout.ExpandWidth(false));
+            InfoButton("auto.hotspots", Strings.Get("ui.auto.hotspots"));
+            EditorGUILayout.EndHorizontal();
+            InfoText("auto.hotspots", "ui.auto.hotspots.tip");
             if (session.hotspots.Count == 0)
             {
                 EditorGUILayout.LabelField(Strings.Get("ui.auto.noHotspots"), wrapMini);
                 return;
             }
+            // One row per place (3.4.0): several viewpoints at the same position ranked by the
+            // same numbers used to show the same row three times. The list is ranked worst
+            // first, so the first row of a place is its worst; the rest are named in one line.
+            var seen = new HashSet<string>();
+            var also = new List<string>();
             EditorGUILayout.BeginVertical(EditorStyles.helpBox);
             foreach (var hot in session.hotspots)
             {
+                string place = hot.position.ToString();
+                if (!seen.Add(place)) { also.Add(hot.pointName); continue; }
                 EditorGUILayout.BeginHorizontal();
                 var text = Strings.Format("ui.auto.hotspot", hot.pointName,
                     AuditorWindow.FormatNumber(hot.tris), AuditorWindow.FormatNumber(hot.drawCalls),
                     Strings.Get(hot.causeKey)) + (hot.culpritLabel.Length > 0 ? " · " + hot.culpritLabel : "");
                 GUILayout.Label(text, wrapMini, GUILayout.ExpandWidth(true));
-                if (GUILayout.Button(new GUIContent(Strings.Get("ui.auto.panel.jumpShort"), Strings.Get("ui.auto.panel.jump")), EditorStyles.miniButton, GUILayout.Width(110f)))
+                if (GUILayout.Button(new GUIContent(Strings.Get("ui.auto.panel.jumpShort"), Strings.Get("ui.auto.panel.jump")), EditorStyles.miniButton, GUILayout.Width(150f)))
                     JumpTo(hot.position, hot.yaw, hot.pitch);
                 EditorGUILayout.EndHorizontal();
             }
+            if (also.Count > 0)
+                EditorGUILayout.LabelField(Strings.Format("ui.auto.hotspots.also", string.Join(", ", also.ToArray())), wrapMini);
             EditorGUILayout.EndVertical();
         }
 
@@ -267,16 +305,13 @@ namespace UnityTools.SceneOptimization
                 Isolate(op);
                 Repaint();
             }
-            GUILayout.Label(GainText(op), gainStyle, GUILayout.Width(160f));
-            EditorGUILayout.EndHorizontal();
-
-            var flags = new List<string>();
-            if (op.prepOnly) flags.Add(Strings.Get("ui.auto.prepOnly"));
-            else flags.Add(Strings.Get(op.gainApprox ? "ui.auto.approx" : "ui.auto.exact"));
-            if (op.hasConflict) flags.Add(Strings.Get("ui.auto.conflict"));
-            EditorGUILayout.BeginHorizontal();
-            GUILayout.Space(20f);
-            GUILayout.Label(string.Join(" · ", flags.ToArray()), wrapMini);
+            // One row per operation (3.4.0): the effect carries only its nonzero parts with the
+            // ≈ prefix inline; exactness, overlap and prep-only are a short word in the same
+            // row (full text in the tooltip) instead of a second line under every operation.
+            var gain = new GUIContent(GainText(op),
+                Strings.Get(op.prepOnly ? "ui.auto.prepOnly" : op.gainApprox ? "ui.auto.approx" : "ui.auto.exact") +
+                (op.hasConflict ? "\n" + Strings.Get("ui.auto.conflict") : ""));
+            GUILayout.Label(gain, gainStyle, GUILayout.Width(190f));
             EditorGUILayout.EndHorizontal();
         }
 
@@ -319,17 +354,22 @@ namespace UnityTools.SceneOptimization
 
         static string GainText(AutoOp op)
         {
-            if (op.prepOnly) return Strings.Get("ui.auto.prepOnly");
-            return GainText(op.gainMB, op.gainDrawCalls, op.gainTris, op.gainApprox);
+            if (op.prepOnly)
+                return Strings.Get("ui.auto.prepShort") + (op.hasConflict ? " · " + Strings.Get("ui.auto.conflictShort") : "");
+            var text = GainText(op.gainMB, op.gainDrawCalls, op.gainTris, op.gainApprox);
+            return op.hasConflict ? text + " · " + Strings.Get("ui.auto.conflictShort") : text;
         }
 
+        // Only the nonzero parts are named (3.4.0): "0 MB, 0 draw calls, 0 tris" was noise in
+        // every row. The ≈ prefix marks a rough estimate inline; no prefix means exact.
         static string GainText(double mb, long drawCalls, long tris, bool approx)
         {
-            if (mb < 0.05 && drawCalls <= 0 && tris <= 0) return Strings.Get("ui.auto.gain.none");
-            var text = Strings.Format("ui.auto.gain",
-                AuditorWindow.FormatNumber(Math.Round(mb, 1)),
-                AuditorWindow.FormatNumber(drawCalls),
-                AuditorWindow.FormatNumber(tris));
+            var parts = new List<string>();
+            if (mb >= 0.05) parts.Add(Strings.Format("ui.auto.gain.mb", AuditorWindow.FormatNumber(Math.Round(mb, 1))));
+            if (drawCalls > 0) parts.Add(Strings.Format("ui.auto.gain.dc", AuditorWindow.FormatNumber(drawCalls)));
+            if (tris > 0) parts.Add(Strings.Format("ui.auto.gain.tris", AuditorWindow.FormatNumber(tris)));
+            if (parts.Count == 0) return Strings.Get("ui.auto.gain.none");
+            var text = string.Join(", ", parts.ToArray());
             return approx ? "≈ " + text : text;
         }
 

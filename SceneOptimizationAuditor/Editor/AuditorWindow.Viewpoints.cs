@@ -44,6 +44,10 @@ namespace UnityTools.SceneOptimization
         Rect vpPlaceButton;
         bool vpDirty;
         int vpShown = VpPageSize;
+        // Estimation tab (3.4.0): the points table scrolls in its own area and the selected
+        // point's details stay pinned under it, visible at the minimum window height.
+        [SerializeField] Vector2 vpTableScroll;
+        [SerializeField] Vector2 vpDetailsScroll;
 
         void ViewpointsEnable()
         {
@@ -119,31 +123,45 @@ namespace UnityTools.SceneOptimization
                 DrawViewpointsEmpty();
                 return;
             }
-            pageScroll = EditorGUILayout.BeginScrollView(pageScroll);
             if (vpMeasured)
             {
+                pageScroll = EditorGUILayout.BeginScrollView(pageScroll);
                 var tour = TourOf(set);
                 DrawTourSummary(set, tour);
                 DrawViewpointsSelectionBar(set);
                 DrawTourTable(set, tour);
                 if (!ViewpointTour.IsRunning) DrawTourDetails(set, tour);
+                GUILayout.Space(6f);
+                EditorGUILayout.BeginHorizontal();
+                GUILayout.Space(8f);
+                GUILayout.Label(Strings.Get("ui.vp.tour.footer"), wrapMini);
+                GUILayout.Space(8f);
+                EditorGUILayout.EndHorizontal();
+                GUILayout.Space(8f);
+                EditorGUILayout.EndScrollView();
+                return;
             }
-            else
-            {
-                DrawViewpointsSummary(set);
-                DrawViewpointsSelectionBar(set);
-                DrawViewpointsTable(set);
-                DrawViewpointDetails(set);
-                DrawCulprits(set);
-            }
-            GUILayout.Space(6f);
-            EditorGUILayout.BeginHorizontal();
-            GUILayout.Space(8f);
-            GUILayout.Label(Strings.Get(vpMeasured ? "ui.vp.tour.footer" : "ui.vp.footer"), wrapMini);
-            GUILayout.Space(8f);
-            EditorGUILayout.EndHorizontal();
+            // Estimation (3.4.0): summary and selection bar stay put, the table scrolls in its
+            // own bounded area, and the selected point's details (with the culprits list) scroll
+            // in the pinned area under it — scrolling the table never moves the details away.
+            DrawViewpointsSummary(set);
+            DrawViewpointsSelectionBar(set);
+            float tableH = Mathf.Clamp(position.height * 0.18f, 64f, 140f);
+            vpTableScroll = EditorGUILayout.BeginScrollView(vpTableScroll, GUILayout.Height(tableH));
+            DrawViewpointsTable(set);
+            EditorGUILayout.EndScrollView();
+            // The details area expands to the rest of the tab area (3.4.0): pinned under the
+            // table, scrolling independently; the footer stays after it in the flow.
+            vpDetailsScroll = EditorGUILayout.BeginScrollView(vpDetailsScroll, GUILayout.ExpandHeight(true));
+            DrawViewpointDetails(set);
+            DrawCulprits(set);
             GUILayout.Space(8f);
             EditorGUILayout.EndScrollView();
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Space(8f);
+            GUILayout.Label(Strings.Get("ui.vp.footer"), wrapMini);
+            GUILayout.Space(8f);
+            EditorGUILayout.EndHorizontal();
         }
 
         // Actions on the left, switches on the right; when they do not fit, a second row instead of cut buttons.
@@ -162,7 +180,7 @@ namespace UnityTools.SceneOptimization
             var button = EditorStyles.toolbarButton;
             var dropDown = EditorStyles.toolbarDropDown;
             float width = button.CalcSize(estimate).x + dropDown.CalcSize(place).x + dropDown.CalcSize(measure).x + button.CalcSize(zone).x + button.CalcSize(addHere).x +
-                          button.CalcSize(csv).x + button.CalcSize(walls).x + button.CalcSize(onlyOver).x + 24f;
+                          button.CalcSize(csv).x + button.CalcSize(walls).x + button.CalcSize(onlyOver).x + 46f;
             bool twoRows = width > position.width;
 
             EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
@@ -215,7 +233,9 @@ namespace UnityTools.SceneOptimization
                 set.Save();
             }
             vpOnlyOver = GUILayout.Toggle(vpOnlyOver, onlyOver, button, GUILayout.ExpandWidth(false));
+            InfoButton("vp.filters", Strings.Get("ui.vp.walls"));
             EditorGUILayout.EndHorizontal();
+            InfoText("vp.filters", "ui.vp.filters.tip");
         }
 
         // Run-wide directions mode and the explicit estimate camera (3.1.0), with the fallback and

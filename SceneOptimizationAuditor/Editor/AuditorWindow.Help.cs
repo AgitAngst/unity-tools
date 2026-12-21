@@ -145,18 +145,16 @@ namespace UnityTools.SceneOptimization
                     PrepareTask("gpu");
             });
             if (wide) GUILayout.Space(4f);
+            // One screen — one run button and one scope choice (3.4.0): both live only in the
+            // bottom run bar, so steps 2 and 3 are text pointing there, not a second control.
             StartStep(2, Strings.Get("ui.start.scope"), texts[1], step, textHeight, () =>
             {
-                if (GUILayout.Button(new GUIContent(ScopeLabel(), Strings.Get("ui.scope.tip")), EditorStyles.popup)) ScopeMenu();
+                GUILayout.Label(Strings.Get("ui.start.scope.here"), EditorStyles.miniLabel, GUILayout.Height(22f));
             });
             if (wide) GUILayout.Space(4f);
             StartStep(3, Strings.Get("ui.start.run"), texts[2], step, textHeight, () =>
             {
-                if (GUILayout.Button(new GUIContent(" " + Strings.Get("ui.run"), playIcon, Strings.Get("ui.run.tip")), GUILayout.Height(30f)))
-                {
-                    startShown = false;
-                    EditorApplication.delayCall += Run;
-                }
+                GUILayout.Label(Strings.Get("ui.start.run.here"), EditorStyles.miniLabel, GUILayout.Height(22f));
             });
             if (wide) EditorGUILayout.EndHorizontal();
 

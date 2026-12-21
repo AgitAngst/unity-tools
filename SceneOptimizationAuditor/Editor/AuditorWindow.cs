@@ -30,10 +30,15 @@ namespace UnityTools.SceneOptimization
         public static readonly Color OkColor = new Color(0.3f, 0.7f, 0.35f);
 
         // Text in a severity colour: a shade per editor skin that keeps 4.5:1 against the background; stripes, dots,
-        // backgrounds and icons keep the colours above (owner, 24.10.2026).
-        public static Color TextCritical { get { return EditorGUIUtility.isProSkin ? new Color32(0xFF, 0x8A, 0x8A, 0xFF) : new Color32(0x9E, 0x1C, 0x1C, 0xFF); } }
-        public static Color TextWarning { get { return EditorGUIUtility.isProSkin ? new Color32(0xF2, 0xB8, 0x33, 0xFF) : new Color32(0x6B, 0x47, 0x00, 0xFF); } }
-        public static Color TextOk { get { return EditorGUIUtility.isProSkin ? new Color32(0x5C, 0xC9, 0x68, 0xFF) : new Color32(0x18, 0x5A, 0x22, 0xFF); } }
+        // backgrounds and icons keep the colours above (owner, 24.10.2026). The per-skin values are
+        // separate methods so the contrast test can measure both skins without switching the editor.
+        public static Color TextCriticalFor(bool pro) { return pro ? new Color32(0xFF, 0x8A, 0x8A, 0xFF) : new Color32(0x9E, 0x1C, 0x1C, 0xFF); }
+        public static Color TextWarningFor(bool pro) { return pro ? new Color32(0xF2, 0xB8, 0x33, 0xFF) : new Color32(0x6B, 0x47, 0x00, 0xFF); }
+        public static Color TextOkFor(bool pro) { return pro ? new Color32(0x5C, 0xC9, 0x68, 0xFF) : new Color32(0x18, 0x5A, 0x22, 0xFF); }
+        public static Color LinkColorFor(bool pro) { return pro ? new Color(0.55f, 0.72f, 1f) : new Color(0.1f, 0.3f, 0.75f); }
+        public static Color TextCritical { get { return TextCriticalFor(EditorGUIUtility.isProSkin); } }
+        public static Color TextWarning { get { return TextWarningFor(EditorGUIUtility.isProSkin); } }
+        public static Color TextOk { get { return TextOkFor(EditorGUIUtility.isProSkin); } }
         // Text over a fill of a severity colour: at least 4.5:1 on red, about 7:1 on green and 10:1 on yellow.
         public static readonly Color OnFillText = new Color32(0x09, 0x09, 0x09, 0xFF);
         // Background of a table row picked by a click: the editor selection colour.
@@ -200,7 +205,7 @@ namespace UnityTools.SceneOptimization
             wrapMini = new GUIStyle(EditorStyles.miniLabel) { wordWrap = true };
             hint = new GUIStyle(EditorStyles.helpBox) { wordWrap = true, fontSize = 11, padding = new RectOffset(8, 8, 6, 6) };
             link = new GUIStyle(EditorStyles.label) { wordWrap = true };
-            link.normal.textColor = pro ? new Color(0.55f, 0.72f, 1f) : new Color(0.1f, 0.3f, 0.75f);
+            link.normal.textColor = LinkColorFor(pro);
             linkClipped = new GUIStyle(link) { wordWrap = false, clipping = TextClipping.Clip };
             bigNumber = new GUIStyle(EditorStyles.boldLabel) { fontSize = 18 };
             verdictStyle = new GUIStyle(EditorStyles.boldLabel) { fontSize = 13, wordWrap = true, alignment = TextAnchor.MiddleLeft };
@@ -293,9 +298,7 @@ namespace UnityTools.SceneOptimization
                     DrawHeavyTab();
                     break;
                 case TabBudgets:
-                    pageScroll = EditorGUILayout.BeginScrollView(pageScroll);
                     DrawBudgetsTab();
-                    EditorGUILayout.EndScrollView();
                     break;
                 case TabProfiler:
                     pageScroll = EditorGUILayout.BeginScrollView(pageScroll);
@@ -406,35 +409,38 @@ namespace UnityTools.SceneOptimization
 
         // ---- toolbar and tabs ----
 
-        // Run and scope are in the run bar at the bottom (2.7.0).
+        // Run and scope are in the run bar at the bottom (2.7.0). Before the first run the batch
+        // actions are not drawn at all (3.4.0): they have nothing to do yet, and their reasons are
+        // told by the tooltip and the ⓘ next to the disabled button, not by permanent grey text
+        // that also overflowed the wrap calculation and clipped the export button at 560 px.
         void DrawToolbar()
         {
             EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
             var safe = SafeFixes();
             var fix = new GUIContent(Strings.Format("ui.autoFix", safe.Count), Strings.Get("ui.autoFix.tip"));
-            var export = new GUIContent(Strings.Get("ui.export"), result == null ? Strings.Get("ui.disabled.exportNoRun") : Strings.Get("ui.export.tip"));
+            var export = new GUIContent(Strings.Get("ui.export"), Strings.Get("ui.export.tip"));
             var version = new GUIContent(Strings.Format("ui.version", ToolVersion.Full), Strings.Get("ui.version.tip"));
             // A row that does not fit puts the help, the version and the language on a second row.
-            float row = EditorStyles.toolbarButton.CalcSize(fix).x + EditorStyles.toolbarDropDown.CalcSize(export).x +
-                        EditorStyles.toolbarDropDown.CalcSize(HelpContent()).x + EditorStyles.miniLabel.CalcSize(version).x + 70f + 12f;
+            float row = EditorStyles.toolbarDropDown.CalcSize(HelpContent()).x + EditorStyles.miniLabel.CalcSize(version).x + 70f + 12f;
+            if (result != null)
+                row += EditorStyles.toolbarButton.CalcSize(fix).x + EditorStyles.toolbarDropDown.CalcSize(export).x + (safe.Count == 0 ? 22f : 0f);
             bool wrap = row > position.width;
 
-            EditorGUI.BeginDisabledGroup(safe.Count == 0);
-            if (GUILayout.Button(fix, EditorStyles.toolbarButton))
-                EditorApplication.delayCall += () => AutoFixer.Confirm(safe, AfterFix);
-            EditorGUI.EndDisabledGroup();
-            if (safe.Count == 0) GUILayout.Label(Strings.Get("ui.disabled.safeZero"), EditorStyles.miniLabel);
-
-            EditorGUI.BeginDisabledGroup(result == null);
-            if (GUILayout.Button(export, EditorStyles.toolbarDropDown))
+            if (result != null)
             {
-                var menu = new GenericMenu();
-                menu.AddItem(new GUIContent("JSON…"), false, () => Export("json"));
-                menu.AddItem(new GUIContent("CSV…"), false, () => Export("csv"));
-                menu.ShowAsContext();
+                EditorGUI.BeginDisabledGroup(safe.Count == 0);
+                if (GUILayout.Button(fix, EditorStyles.toolbarButton))
+                    EditorApplication.delayCall += () => AutoFixer.Confirm(safe, AfterFix);
+                EditorGUI.EndDisabledGroup();
+                if (safe.Count == 0) InfoButton("toolbar.safe", Strings.Get("ui.autoFix"));
+                if (GUILayout.Button(export, EditorStyles.toolbarDropDown))
+                {
+                    var menu = new GenericMenu();
+                    menu.AddItem(new GUIContent("JSON…"), false, () => Export("json"));
+                    menu.AddItem(new GUIContent("CSV…"), false, () => Export("csv"));
+                    menu.ShowAsContext();
+                }
             }
-            EditorGUI.EndDisabledGroup();
-            if (result == null) GUILayout.Label(Strings.Get("ui.disabled.exportNoRun"), EditorStyles.miniLabel);
             if (wrap)
             {
                 GUILayout.FlexibleSpace();
@@ -449,26 +455,29 @@ namespace UnityTools.SceneOptimization
             int lang = GUILayout.Toolbar((int)Strings.Current, langs, EditorStyles.toolbarButton, GUILayout.Width(70f));
             if (lang != (int)Strings.Current) Strings.Current = (Lang)lang;
             EditorGUILayout.EndHorizontal();
+            if (result != null && safe.Count == 0) InfoText("toolbar.safe", "ui.disabled.safeZero");
         }
 
         void DrawTabs()
         {
             GUILayout.Space(4f);
+            // Short symmetric names (3.4.0): the full name travels in the tooltip where the
+            // short one differs from it (Lightmap UVs / «Развёртка»).
             var labels = new[]
             {
-                result != null ? Strings.Format("ui.tab.problems.n", result.ActiveCount) : Strings.Get("ui.tab.problems"),
-                Strings.Get("ui.tab.viewpoints"),
-                Strings.Get("ui.tab.lightmap"),
-                Strings.Get("ui.tab.light"),
-                Strings.Get("ui.tab.heavy"),
-                Strings.Get("ui.tab.budgets"),
-                Strings.Get("ui.tab.profiler"),
-                Strings.Get("ui.tab.history")
+                new GUIContent(result != null ? Strings.Format("ui.tab.problems.n", result.ActiveCount) : Strings.Get("ui.tab.problems"), Strings.Get("ui.tab.problems")),
+                new GUIContent(Strings.Get("ui.tab.viewpoints")),
+                new GUIContent(Strings.Get("ui.tab.lightmap"), Strings.Get("ui.tab.lightmap.full")),
+                new GUIContent(Strings.Get("ui.tab.light")),
+                new GUIContent(Strings.Get("ui.tab.heavy")),
+                new GUIContent(Strings.Get("ui.tab.budgets")),
+                new GUIContent(Strings.Get("ui.tab.profiler")),
+                new GUIContent(Strings.Get("ui.tab.history"))
             };
             // Equal tabs fill a wide window; when the longest label does not fit, every tab is as wide as its label;
             // when even that does not fit, the tabs go on two rows.
             float available = position.width - 12f;
-            var widths = labels.Select(l => GUI.skin.button.CalcSize(new GUIContent(l)).x).ToArray();
+            var widths = labels.Select(l => GUI.skin.button.CalcSize(l).x).ToArray();
             int was = tab;
             if (widths.Max() * labels.Length <= available) TabRow(labels, 0, labels.Length, GUI.ToolbarButtonSize.Fixed);
             else if (widths.Sum() <= available) TabRow(labels, 0, labels.Length, GUI.ToolbarButtonSize.FitToContents);
@@ -483,7 +492,7 @@ namespace UnityTools.SceneOptimization
         }
 
         // One row of tabs: labels[from .. from + count); a row without the current tab shows none pressed.
-        void TabRow(string[] labels, int from, int count, GUI.ToolbarButtonSize size)
+        void TabRow(GUIContent[] labels, int from, int count, GUI.ToolbarButtonSize size)
         {
             var row = labels.Skip(from).Take(count).ToArray();
             int selected = tab >= from && tab < from + count ? tab - from : -1;

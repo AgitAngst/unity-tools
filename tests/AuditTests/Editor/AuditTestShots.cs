@@ -51,7 +51,8 @@ namespace AuditTestsEditor
             window.titleContent = new GUIContent(Strings.Get("ui.title"));
             window.ShowUtility();
             var width = Arg("-shotWidth");
-            window.position = new Rect(80, 80, width != null ? int.Parse(width) : 760, 860);
+            var height = Arg("-shotHeight");
+            window.position = new Rect(80, 80, width != null ? int.Parse(width) : 760, height != null ? int.Parse(height) : 860);
             if (HasArg("-shotHistory")) SeedHistory();
             if (HasArg("-shotCopies")) AuditTestViewpoints.BuildCopiesScene();
             if (HasArg("-shotScope")) SetScope(Arg("-shotScope"));
@@ -147,6 +148,18 @@ namespace AuditTestsEditor
                 SetField("keptTime", "14:32");
                 SetField("dropped", true);
             }
+            if (HasArg("-shotFixConfirm"))
+            {
+                var res = typeof(AuditorWindow).GetField("result", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(window) as AuditResult;
+                if (res != null)
+                {
+                    var items = res.issues.FindAll(i => i.AutoFixable && !i.accepted);
+                    if (items.Count > 14) items = items.GetRange(0, 14);
+                    FixConfirmWindow.Show(items, null);
+                    var fc = Resources.FindObjectsOfTypeAll<FixConfirmWindow>().FirstOrDefault();
+                    if (fc != null) fc.position = new Rect(100, 100, 560, 460);
+                }
+            }
             if (HasArg("-shotHelp")) Invoke("HelpForShot", Arg("-shotHelp"));
             if (HasArg("-shotStart")) Invoke("ShowStart");
             if (HasArg("-shotHistory")) SetField("histFixedOpen", true);
@@ -188,6 +201,9 @@ namespace AuditTestsEditor
             var previewWindow = HasArg("-shotAutoOptimize")
                 ? Resources.FindObjectsOfTypeAll<AutoOptimizeWindow>().FirstOrDefault() : null;
             if (previewWindow != null) previewWindow.Repaint();
+            var fixWindow = HasArg("-shotFixConfirm")
+                ? Resources.FindObjectsOfTypeAll<FixConfirmWindow>().FirstOrDefault() : null;
+            if (fixWindow != null) fixWindow.Repaint();
             if (frames == 12 && HasArg("-shotAutoHeat"))
             {
                 // Park the Scene view over the placed viewpoints so the heat spheres are in frame.
@@ -221,6 +237,7 @@ namespace AuditTestsEditor
             }
             if (frames == 40) File.WriteAllText(output + ".ready",
                 HasArg("-shotAutoHeat") || HasArg("-shotZonePanel") ? "TestProject2019" :
+                fixWindow != null ? Strings.Get("ui.fix.title") :
                 previewWindow != null ? Strings.Get("ui.auto.title") : Strings.Get("ui.title"));
             bool done = File.Exists(output + ".done");
             if (frames < 40 || (!done && EditorApplication.timeSinceStartup - started < 120)) return;
@@ -238,6 +255,7 @@ namespace AuditTestsEditor
                 AuditScope.Folder = originalFolder;
                 originalScope = -1;
             }
+            if (fixWindow != null) fixWindow.Close();
             if (previewWindow != null) previewWindow.Close();
             // The test server keeps the editor open for the next shot.
             if (window != null) window.Close();

@@ -21,18 +21,23 @@ namespace UnityTools.SceneOptimization
             }
             DrawVerdict();
             DrawSeverityCards();
-            bool headerOpen = EditorPrefs.GetInt(ProblemsHeaderPref, 1) != 0;
+            // Compact by default (3.4.0): a stored choice is respected, only the default for a
+            // project without the preference flipped to folded, with the summary line in its place.
+            bool headerOpen = EditorPrefs.GetInt(ProblemsHeaderPref, 0) != 0;
             EditorGUILayout.BeginHorizontal();
             GUILayout.Space(8f);
             bool nowOpen = EditorGUILayout.Foldout(headerOpen, Strings.Get("ui.problems.headerDetails"), true, boldFoldout);
             if (nowOpen != headerOpen) EditorPrefs.SetInt(ProblemsHeaderPref, nowOpen ? 1 : 0);
+            InfoButton("problems.header", Strings.Get("ui.problems.headerDetails"));
             EditorGUILayout.EndHorizontal();
+            InfoText("problems.header", "ui.problems.header.tip");
             if (nowOpen)
             {
                 DrawContext();
                 DrawScopeBudgets();
                 DrawGainTotal();
             }
+            else DrawProblemsSummary();
             DrawAutoOptimizePanel();
             DrawListToolbar();
             DrawHiddenBanner();
@@ -131,6 +136,55 @@ namespace UnityTools.SceneOptimization
             GUILayout.Space(6f);
         }
 
+        // The folded header: the worst frame budget in words and the total gain, two short lines
+        // (3.4.0) — the same run numbers the expanded blocks draw, so the first group fits the
+        // minimum window height without scrolling.
+        void DrawProblemsSummary()
+        {
+            var b = result.budgets;
+            var f = result.frame;
+            string line1;
+            if (f == null)
+            {
+                line1 = Strings.Get("ui.problems.summary.noFrame");
+            }
+            else
+            {
+                string bestLabel = null, bestText = null;
+                float bestRatio = -1f;
+                Severity bestLevel = Severity.Info;
+                string[] labels = { "ui.budget.frameTris", "ui.budget.frameDrawCalls", "ui.budget.texMem" };
+                double[] values = { f.tris, f.drawCalls, result.textureMemoryMB };
+                double[] warnings = { b.sceneTrisWarning, b.drawCallsWarning, b.textureMemoryWarningMB };
+                double[] criticals = { b.sceneTrisCritical, b.drawCallsCritical, b.textureMemoryCriticalMB };
+                string[] units = { "", "", Strings.Get("ui.mb") };
+                for (int i = 0; i < labels.Length; i++)
+                {
+                    double value = values[i], warning = warnings[i], critical = criticals[i];
+                    float ratio = critical > 0 ? (float)(value / critical) : 0f;
+                    if (ratio <= bestRatio) continue;
+                    bestRatio = ratio;
+                    bestLabel = Strings.Get(labels[i]);
+                    // The same threshold the bar text names (Warning); the bar still ends at Critical.
+                    bestText = Strings.Format("ui.budget.value", FormatNumber(value) + units[i], FormatNumber(warning) + units[i]);
+                    bestLevel = value > critical ? Severity.Critical : value > warning ? Severity.Warning : Severity.Info;
+                }
+                line1 = bestLabel + ": " + bestText + " — " + Strings.SeverityName(bestLevel);
+            }
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Space(8f);
+            GUILayout.Label(line1, wrapMini);
+            GUILayout.Space(8f);
+            EditorGUILayout.EndHorizontal();
+            var total = FixGain.Sum(result.issues);
+            if (!total.Any) return;
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Space(8f);
+            GUILayout.Label(Strings.Get("ui.gain.total") + " " + GainText(total.mb, total.drawCalls, total.tris, total.approx, true), wrapMini);
+            GUILayout.Space(8f);
+            EditorGUILayout.EndHorizontal();
+        }
+
         void DrawSeverityCards()
         {
             var row = Padded(GUILayoutUtility.GetRect(0f, 46f, GUILayout.ExpandWidth(true)));
@@ -145,18 +199,23 @@ namespace UnityTools.SceneOptimization
                     EditorGUI.DrawRect(rect, Tint(color, show[i] ? 0.2f : 0.05f));
                     if (show[i]) EditorGUI.DrawRect(new Rect(rect.x, rect.yMax - 3f, rect.width, 3f), color);
                 }
+                var caption = Strings.SeverityName(severity) + (show[i] ? "" : "  ·  " + Strings.Get("ui.card.hidden"));
+                // A real toggle button (3.4.0): keyboard focus with Enter/Space instead of a
+                // hand-caught MouseDown on the rect. The empty style draws nothing — the tint
+                // above is the pressed look, the labels below are drawn over the button.
+                var tip = Strings.Get(show[i] ? "ui.card.hide.tip" : "ui.card.show.tip") + "\n" + caption;
+                bool now = GUI.Toggle(rect, show[i], new GUIContent("", tip), GUIStyle.none);
+                if (now != show[i])
+                {
+                    show[i] = now;
+                    EditorPrefs.SetBool(ShowPref + severity, now);
+                }
                 GUI.DrawTexture(new Rect(rect.x + 10f, rect.y + 14f, 18f, 18f), IconOf(severity));
                 GUI.Label(new Rect(rect.x + 34f, rect.y + 3f, rect.width - 38f, 24f), result.Count(severity).ToString(CultureInfo.InvariantCulture), bigNumber);
-                var caption = Strings.SeverityName(severity) + (show[i] ? "" : "  ·  " + Strings.Get("ui.card.hidden"));
-                GUI.Label(new Rect(rect.x + 34f, rect.y + 25f, rect.width - 38f, 16f), caption, EditorStyles.miniLabel);
-                GUI.Label(rect, new GUIContent("", Strings.Get(show[i] ? "ui.card.hide.tip" : "ui.card.show.tip")));
+                // At the minimum width the caption gives way to an ellipsis; the full caption
+                // (with the hidden state) is always in the tooltip above, never cut silently.
+                GUI.Label(new Rect(rect.x + 34f, rect.y + 25f, rect.width - 38f, 16f), Fit(caption, EditorStyles.miniLabel, rect.width - 38f), EditorStyles.miniLabel);
                 EditorGUIUtility.AddCursorRect(rect, MouseCursor.Link);
-                if (Event.current.type == EventType.MouseDown && rect.Contains(Event.current.mousePosition))
-                {
-                    show[i] = !show[i];
-                    EditorPrefs.SetBool(ShowPref + severity, show[i]);
-                    Event.current.Use();
-                }
             }
             GUILayout.Space(6f);
         }
@@ -198,6 +257,7 @@ namespace UnityTools.SceneOptimization
                 search = "";
                 GUI.FocusControl(null);
             }
+            InfoButton("problems.filters", Strings.Get("ui.search"));
             GUILayout.Space(8f);
             byCategory = GUILayout.Toggle(byCategory, new GUIContent(Strings.Get("ui.byCategory"), Strings.Get("ui.byCategory.tip")),
                 EditorStyles.toolbarButton, GUILayout.ExpandWidth(false));
@@ -206,7 +266,7 @@ namespace UnityTools.SceneOptimization
             CopiesTogether = GUILayout.Toggle(CopiesTogether, new GUIContent(Strings.Get("ui.copies"), Strings.Get("ui.copies.tip")),
                 EditorStyles.toolbarButton, GUILayout.ExpandWidth(false));
             var button = EditorStyles.toolbarButton;
-            float toggles = 230f + button.CalcSize(new GUIContent(Strings.Get("ui.byCategory"))).x + button.CalcSize(new GUIContent(Strings.Get("ui.gain.sort"))).x +
+            float toggles = 252f + button.CalcSize(new GUIContent(Strings.Get("ui.byCategory"))).x + button.CalcSize(new GUIContent(Strings.Get("ui.gain.sort"))).x +
                             button.CalcSize(new GUIContent(Strings.Get("ui.copies"))).x;
             float expanders = button.CalcSize(new GUIContent(Strings.Get("ui.expandAll"))).x + button.CalcSize(new GUIContent(Strings.Get("ui.collapseAll"))).x;
             float rest = button.CalcSize(new GUIContent(Strings.Format("ui.acc.show", 0) + "000")).x + button.CalcSize(new GUIContent(Strings.Get("ui.sel.all"))).x;
@@ -226,6 +286,7 @@ namespace UnityTools.SceneOptimization
                     if (IsShown(g))
                         foreach (var issue in Visible(g)) picked.Add(issue);
             EditorGUILayout.EndHorizontal();
+            InfoText("problems.filters", "ui.problems.filters.tip");
             DrawSelectionBar();
         }
 
@@ -295,7 +356,7 @@ namespace UnityTools.SceneOptimization
             var recheck = picked.Where(CanRecheck).ToList();
             EditorGUI.BeginDisabledGroup(recheck.Count == 0);
             if (GUILayout.Button(new GUIContent(" " + Strings.Format("ui.rc.picked", recheck.Count), refreshIcon, Strings.Get("ui.rc.picked.tip")),
-                    GUILayout.ExpandWidth(false), GUILayout.Height(18f)))
+                    GUILayout.ExpandWidth(false), GUILayout.Height(22f)))
                 EditorApplication.delayCall += () => RecheckRows(recheck);
             EditorGUI.EndDisabledGroup();
             GUILayout.FlexibleSpace();
@@ -388,7 +449,7 @@ namespace UnityTools.SceneOptimization
             bool open;
             expanded.TryGetValue(g.key, out open);
 
-            var rect = Padded(GUILayoutUtility.GetRect(0f, 26f, GUILayout.ExpandWidth(true)));
+            var rect = Padded(GUILayoutUtility.GetRect(0f, 30f, GUILayout.ExpandWidth(true)));
             var color = SeverityColor(g.severity);
             if (Event.current.type == EventType.Repaint)
             {
@@ -397,7 +458,7 @@ namespace UnityTools.SceneOptimization
             }
 
             float right = rect.xMax - 4f;
-            var recheck = new Rect(right - RecheckIconWidth, rect.y + 4f, RecheckIconWidth, 18f);
+            var recheck = new Rect(right - RecheckIconWidth, rect.y + 4f, RecheckIconWidth, 22f);
             RecheckIcon(recheck, visible, "ui.rc.tip.group");
             right = recheck.x - 4f;
             // With copies together a copies row is fixed once in its prefab: the count is that of fix entries.
@@ -406,7 +467,7 @@ namespace UnityTools.SceneOptimization
             {
                 var label = fixCount == 1 ? Strings.Get("ui.fix") : Strings.Format("ui.fixAll", fixCount);
                 var width = EditorStyles.miniButton.CalcSize(new GUIContent(label)).x + 8f;
-                var button = new Rect(right - width, rect.y + 4f, width, 18f);
+                var button = new Rect(right - width, rect.y + 4f, width, 22f);
                 if (GUI.Button(button, new GUIContent(label, Strings.Get(CopiesTogether ? "ui.fix.plan.tip" : "ui.fix.tip")), EditorStyles.miniButton))
                 {
                     var plan = PrefabFixes.Plan(visible, CopiesTogether, Totals());
@@ -420,7 +481,7 @@ namespace UnityTools.SceneOptimization
             {
                 var label = Strings.Get("ui.openSettings");
                 var width = EditorStyles.miniButton.CalcSize(new GUIContent(label)).x + 8f;
-                var button = new Rect(right - width, rect.y + 4f, width, 18f);
+                var button = new Rect(right - width, rect.y + 4f, width, 22f);
                 if (GUI.Button(button, label, EditorStyles.miniButton)) OpenSettings(settings);
                 right = button.x - 4f;
             }
@@ -546,7 +607,7 @@ namespace UnityTools.SceneOptimization
             if (row.CanFixInPrefab)
             {
                 var tip = Strings.Format("ui.fix.inPrefab.scope", row.assetPath, row.Copies);
-                if (GUILayout.Button(new GUIContent(Strings.Get("ui.fix.inPrefab"), tip), EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
+                if (GUILayout.Button(new GUIContent(Strings.Get("ui.fix.inPrefab"), tip), EditorStyles.miniButton, GUILayout.ExpandWidth(false), GUILayout.Height(22f)))
                 {
                     var entry = PrefabFixes.PrefabFix(row);
                     EditorApplication.delayCall += () => AutoFixer.Confirm(new List<AuditIssue> { entry }, AfterFix);
@@ -554,10 +615,10 @@ namespace UnityTools.SceneOptimization
             }
             else if (fixable.Count > 0)
             {
-                if (GUILayout.Button(new GUIContent(Strings.Format("ui.fix.copies", fixable.Count), Strings.Get("ui.fix.copies.tip")), EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
+                if (GUILayout.Button(new GUIContent(Strings.Format("ui.fix.copies", fixable.Count), Strings.Get("ui.fix.copies.tip")), EditorStyles.miniButton, GUILayout.ExpandWidth(false), GUILayout.Height(22f)))
                     EditorApplication.delayCall += () => AutoFixer.Confirm(fixable, AfterFix);
             }
-            RecheckIcon(GUILayoutUtility.GetRect(RecheckIconWidth, 18f, GUILayout.Width(RecheckIconWidth), GUILayout.Height(18f)), row.issues, "ui.rc.tip.copies");
+            RecheckIcon(GUILayoutUtility.GetRect(RecheckIconWidth, 22f, GUILayout.Width(RecheckIconWidth), GUILayout.Height(22f)), row.issues, "ui.rc.tip.copies");
             GUILayout.Space(8f);
             EditorGUILayout.EndHorizontal();
             GUILayout.Space(2f);
@@ -606,7 +667,7 @@ namespace UnityTools.SceneOptimization
                     gainRow, GUILayout.ExpandWidth(false));
             if (ownFix && issue.AutoFixable && !issue.accepted)
             {
-                if (GUILayout.Button(new GUIContent(Strings.Get("ui.fix"), issue.FixDescription), EditorStyles.miniButton, GUILayout.Width(84f)))
+                if (GUILayout.Button(new GUIContent(Strings.Get("ui.fix"), issue.FixDescription), EditorStyles.miniButton, GUILayout.Width(84f), GUILayout.Height(22f)))
                 {
                     var one = issue;
                     EditorApplication.delayCall += () => AutoFixer.Confirm(new List<AuditIssue> { one }, AfterFix);
@@ -614,7 +675,7 @@ namespace UnityTools.SceneOptimization
             }
             else if (closed)
             {
-                if (GUILayout.Button(new GUIContent(Strings.Get("ui.scope.openScene"), Strings.Get("ui.scope.openScene.tip")), EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
+                if (GUILayout.Button(new GUIContent(Strings.Get("ui.scope.openScene"), Strings.Get("ui.scope.openScene.tip")), EditorStyles.miniButton, GUILayout.ExpandWidth(false), GUILayout.Height(22f)))
                 {
                     var scenePath = issue.scenePath;
                     var objectPath = issue.objectPath;

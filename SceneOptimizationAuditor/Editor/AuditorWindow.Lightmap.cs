@@ -48,7 +48,9 @@ namespace UnityTools.SceneOptimization
             EditorGUI.EndDisabledGroup();
             GUILayout.FlexibleSpace();
             lmOnlyProblems = GUILayout.Toggle(lmOnlyProblems, Strings.Get("ui.lm.onlyProblems"), EditorStyles.toolbarButton, GUILayout.ExpandWidth(false));
+            InfoButton("lm.onlyProblems", Strings.Get("ui.lm.onlyProblems"));
             EditorGUILayout.EndHorizontal();
+            InfoText("lm.onlyProblems", "ui.lm.onlyProblems.tip");
 
             if (lmRows == null)
             {

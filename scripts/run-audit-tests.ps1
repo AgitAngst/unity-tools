@@ -65,6 +65,7 @@ $steps = @(
     @("viewpoints-31", "AuditTestsEditor.AuditTestViewpoints.Run31", @()),
     @("auto-optimize", "AuditTestsEditor.AuditTestViewpoints.RunAutoOptimize", @()),
     @("safety330", "AuditTestsEditor.AuditTestViewpoints.RunSafety330", @()),
+    @("polish340", "AuditTestsEditor.AuditTestViewpoints.RunPolish340", @()),
     @("light", "AuditTestsEditor.AuditTestViewpoints.RunLight", @()),
     @("heavy", "AuditTestsEditor.AuditTestViewpoints.RunHeavy", @()),
     @("particles", "AuditTestsEditor.AuditTestViewpoints.RunParticles", @()),

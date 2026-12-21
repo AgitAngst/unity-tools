@@ -149,7 +149,8 @@ namespace UnityTools.SceneOptimization
         const float SummaryMinWidth = 200f;
 
         // Segments with the summary of the shown one next to them and its details below; returns the picked segment.
-        int SegmentRow(int selected, GUIContent[] labels, string summary, string sub)
+        // With an info id, an ⓘ sits after the segments and its text opens under the row (3.4.0).
+        int SegmentRow(int selected, GUIContent[] labels, string summary, string sub, string infoId = null, string infoKey = null, string infoParam = null)
         {
             GUILayout.Space(6f);
             EditorGUILayout.BeginHorizontal();
@@ -157,6 +158,7 @@ namespace UnityTools.SceneOptimization
             // Equal segments, each as wide as the longest label with the button's own padding.
             float each = labels.Max(l => EditorStyles.miniButton.CalcSize(l).x);
             int now = GUILayout.Toolbar(selected, labels, EditorStyles.miniButton, GUI.ToolbarButtonSize.Fixed, GUILayout.Width(each * labels.Length));
+            if (infoId != null) InfoButton(infoId, infoParam);
             var style = new GUIStyle(EditorStyles.boldLabel) { wordWrap = true };
             // The summary goes under the segments when too little room is left beside them.
             bool below = position.width - 16f - each * labels.Length - 10f < SummaryMinWidth;
@@ -167,6 +169,7 @@ namespace UnityTools.SceneOptimization
             }
             GUILayout.Space(8f);
             EditorGUILayout.EndHorizontal();
+            if (infoId != null) InfoText(infoId, infoKey);
             if (below)
             {
                 EditorGUILayout.BeginHorizontal();

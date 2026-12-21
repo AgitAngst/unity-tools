@@ -102,6 +102,7 @@ namespace UnityTools.SceneOptimization
                     FormatNumber(Math.Round(zone.center.z, 1))), GUILayout.ExpandWidth(false));
             else GUILayout.Label(Strings.Get("ui.sh.point.none"), EditorStyles.miniLabel, GUILayout.ExpandWidth(false));
             GUILayout.FlexibleSpace();
+            InfoButton("shadows.info", Strings.Get("ui.lt.seg.shadows"));
             EditorGUI.BeginDisabledGroup(view == null);
             if (GUILayout.Button(new GUIContent(Strings.Get("ui.sh.center"), Strings.Get("ui.sh.center.tip")), EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
             {
@@ -155,6 +156,7 @@ namespace UnityTools.SceneOptimization
             EditorGUILayout.EndVertical();
             GUILayout.Space(8f);
             EditorGUILayout.EndHorizontal();
+            InfoText("shadows.info", "ui.sh.info");
             GUILayout.Space(4f);
 
             radius = Mathf.Clamp(radius, ShadowZone.MinRadius, ShadowZone.MaxRadius);

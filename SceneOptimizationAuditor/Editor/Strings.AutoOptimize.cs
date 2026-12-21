@@ -91,7 +91,7 @@ namespace UnityTools.SceneOptimization
             Add("ui.auto.panel.rollbackAll", "Roll back all and delete the copy", "Откатить всё и удалить копию");
             Add("ui.auto.panel.isolate", "Isolate in the copy", "Изолировать в копии");
             Add("ui.auto.panel.jump", "Jump to the worst point", "Перейти к худшей точке");
-            Add("ui.auto.panel.jumpShort", "Jump", "К худшей точке");
+            Add("ui.auto.panel.jumpShort", "Jump to worst point", "К худшей точке");
             Add("ui.auto.panel.back", "Back to the original scenes", "Назад к исходным сценам");
             Add("ui.auto.stale", "The scene, budgets or viewpoints changed since the analysis. Nothing was copied — run the optimization analysis again.", "Сцена, бюджеты или точки изменились после анализа. Ничего не скопировано — запустите анализ оптимизации снова.");
             Add("ui.auto.appliedNote", "Applied to the copy only: {0}", "Применено только к копии: {0}");

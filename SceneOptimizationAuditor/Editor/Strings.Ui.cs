@@ -12,7 +12,7 @@ namespace UnityTools.SceneOptimization
             Add("ui.tab.problems", "Problems", "Проблемы");
             Add("ui.tab.problems.n", "Problems ({0})", "Проблемы ({0})");
             Add("ui.tab.budgets", "Budgets", "Бюджеты");
-            Add("ui.tab.lightmap", "Lightmap UVs", "Развёртка под свет");
+            Add("ui.tab.lightmap", "Lightmap UVs", "Развёртка");
             Add("ui.lm.intro", "Checks every model in the loaded scenes, including objects not marked for lightmaps: is Generate Lightmap UVs on, is there a lightmap UV channel (UV1), does it stay inside 0–1 and does it overlap.",
                 "Проверяет все модели загруженных сцен, в том числе у объектов без отметки под lightmap: стоит ли галочка Generate Lightmap UVs, есть ли развёртка под свет (UV1), не выходит ли она за 0–1 и нет ли наложений.");
             Add("ui.lm.scan", "Scan Models", "Проверить модели");

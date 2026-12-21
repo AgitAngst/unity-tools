@@ -42,7 +42,7 @@ namespace UnityTools.SceneOptimization
         {
             bool can = CanRecheck(issue);
             EditorGUI.BeginDisabledGroup(!can);
-            if (GUILayout.Button(new GUIContent(refreshIcon, RecheckTip(issue)), EditorStyles.miniButton, GUILayout.Width(RecheckIconWidth), GUILayout.Height(18f)))
+            if (GUILayout.Button(new GUIContent(refreshIcon, RecheckTip(issue)), EditorStyles.miniButton, GUILayout.Width(RecheckIconWidth), GUILayout.Height(22f)))
             {
                 var one = issue;
                 EditorApplication.delayCall += () => RecheckRows(new List<AuditIssue> { one });
