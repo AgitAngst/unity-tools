@@ -32,7 +32,7 @@ namespace UnityTools.SceneOptimization
             }
             if (on)
             {
-                if (vpZoneSelected < 0 || vpZoneSelected >= set.zone.Count) vpZoneSelected = set.zone.Count > 0 ? 0 : -1;
+                SyncZoneSelection(set);
                 var view = SceneView.lastActiveSceneView;
                 if (view == null) ShowNotification(new GUIContent(Strings.Get("ui.vp.noSceneView")));
                 else view.Focus();
@@ -41,9 +41,24 @@ namespace UnityTools.SceneOptimization
             SceneView.RepaintAll();
         }
 
+        // The selection lives on the set (zoneSelected) so Undo/Redo of adding a rectangle restores it (3.2.1);
+        // the window field only mirrors it for drawing.
+        void SyncZoneSelection(ViewpointSet set)
+        {
+            if (set.zoneSelected < 0 || set.zoneSelected >= set.zone.Count) set.zoneSelected = set.zone.Count > 0 ? 0 : -1;
+            vpZoneSelected = set.zoneSelected;
+        }
+
+        void SelectZone(ViewpointSet set, int i)
+        {
+            set.zoneSelected = i;
+            vpZoneSelected = i;
+        }
+
         void DrawZoneInScene(SceneView view, ViewpointSet set)
         {
             if (set.zone.Count == 0 && !vpZoneEdit) return;
+            SyncZoneSelection(set);
             if (Event.current.type == EventType.Repaint)
             {
                 var style = new GUIStyle(EditorStyles.whiteMiniLabel) { normal = { background = Texture2D.blackTexture } };
@@ -67,7 +82,7 @@ namespace UnityTools.SceneOptimization
                 Handles.color = ZoneColor;
                 if (Handles.Button(r.center, Quaternion.LookRotation(Vector3.up), size, size, Handles.RectangleHandleCap))
                 {
-                    vpZoneSelected = i;
+                    SelectZone(set, i);
                     Repaint();
                 }
             }
@@ -193,12 +208,7 @@ namespace UnityTools.SceneOptimization
             // Two creation buttons do not fit one 300 px row in Russian (3.2.1): each on its own row.
             if (GUILayout.Button(Strings.Get("ui.vp.zone.add"), EditorStyles.miniButton)) AddZoneRect(view, set);
             EditorGUILayout.BeginHorizontal();
-            if (GUILayout.Button(Strings.Get("ui.vp.zone.addOrigin"), EditorStyles.miniButton))
-            {
-                vpZoneSelected = AddZoneAtOrigin(set);
-                SceneView.RepaintAll();
-                Repaint();
-            }
+            if (GUILayout.Button(Strings.Get("ui.vp.zone.addOrigin"), EditorStyles.miniButton)) AddZoneAtOriginClicked(set);
             EditorGUI.BeginDisabledGroup(!picked);
             if (GUILayout.Button(Strings.Get("ui.vp.zone.remove"), EditorStyles.miniButton, GUILayout.ExpandWidth(false))) RemoveZoneRect(set);
             EditorGUI.EndDisabledGroup();
@@ -215,19 +225,29 @@ namespace UnityTools.SceneOptimization
         {
             Undo.RecordObject(set, "Add Player Zone Rectangle");
             set.zone.Add(NewZoneRect(view.pivot));
-            vpZoneSelected = set.zone.Count - 1;
+            SelectZone(set, set.zone.Count - 1);
             set.Save();
             SceneView.RepaintAll();
             Repaint();
         }
 
         // A rectangle at the world origin (3.2.1), no raycast and no camera; returns its index to select.
+        // The selection is set on the set AFTER Undo.RecordObject, so Undo restores the previous selection
+        // and Redo the new one (spec: spawn scenario).
         public static int AddZoneAtOrigin(ViewpointSet set)
         {
             Undo.RecordObject(set, "Add Player Zone Rectangle");
             set.zone.Add(ZoneRect.AtOrigin());
+            set.zoneSelected = set.zone.Count - 1;
             set.Save();
             return set.zone.Count - 1;
+        }
+
+        void AddZoneAtOriginClicked(ViewpointSet set)
+        {
+            vpZoneSelected = AddZoneAtOrigin(set);
+            SceneView.RepaintAll();
+            Repaint();
         }
 
         // The floor is the highest surface not above the pivot (judge of 3.0.0: the first hit from above was the roof inside
@@ -248,7 +268,7 @@ namespace UnityTools.SceneOptimization
             if (vpZoneSelected < 0 || vpZoneSelected >= set.zone.Count) return;
             Undo.RecordObject(set, "Remove Player Zone Rectangle");
             set.zone.RemoveAt(vpZoneSelected);
-            vpZoneSelected = Math.Min(vpZoneSelected, set.zone.Count - 1);
+            SelectZone(set, Math.Min(vpZoneSelected, set.zone.Count - 1));
             set.Save();
             SceneView.RepaintAll();
             Repaint();

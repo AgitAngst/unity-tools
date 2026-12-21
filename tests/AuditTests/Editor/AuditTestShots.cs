@@ -285,10 +285,25 @@ namespace AuditTestsEditor
             }
         }
 
-        // Not public in 2019.4: called by reflection.
+        // Skin presets for the light shots (3.2.1): switch in a separate command first and let the editor
+        // settle (the switch reloads), then shoot in the already-switched editor without a mid-shot switch.
+        public static void SetDarkSkin()
+        {
+            if (!EditorGUIUtility.isProSkin) SwitchSkin();
+        }
+
+        public static void SetLightSkin()
+        {
+            if (EditorGUIUtility.isProSkin) SwitchSkin();
+        }
+
+        // Not public in 2019.4: called by reflection. The method is SwitchSkinAndRepaintAllViews there
+        // (SwitchSkinAndRepaintAll is the newer name); the shot restores the original skin before exit.
         static void SwitchSkin()
         {
-            var m = typeof(InternalEditorUtility).GetMethod("SwitchSkinAndRepaintAll", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            var flags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            var m = typeof(InternalEditorUtility).GetMethod("SwitchSkinAndRepaintAllViews", flags)
+                    ?? typeof(InternalEditorUtility).GetMethod("SwitchSkinAndRepaintAll", flags);
             if (m != null) m.Invoke(null, null);
             else Debug.LogWarning("[AuditTests] cannot switch the editor skin");
         }

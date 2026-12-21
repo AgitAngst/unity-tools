@@ -48,6 +48,8 @@ $shots = @(
     @("zone-panel-ru-dark", "ru", "dark", @("-shotTab", "1", "-shotViewpoints", "-shotZonePanel")),
     @("zone-panel-en-dark", "en", "dark", @("-shotTab", "1", "-shotViewpoints", "-shotZonePanel")),
     @("zone-panel-narrow-ru-dark", "ru", "dark", @("-shotTab", "1", "-shotViewpoints", "-shotZonePanel")),
+    @("zone-panel-ru-light", "ru", "light", @("-shotTab", "1", "-shotViewpoints", "-shotZonePanel")),
+    @("zone-panel-en-light", "en", "light", @("-shotTab", "1", "-shotViewpoints", "-shotZonePanel")),
     # The tour on made-up numbers: with and without the headset, wide and narrow.
     @("tour-ru-dark", "ru", "dark", @("-shotTab", "1", "-shotViewpoints", "-shotTour", "headset")),
     @("tour-en-dark", "en", "dark", @("-shotTab", "1", "-shotViewpoints", "-shotTour", "headset")),

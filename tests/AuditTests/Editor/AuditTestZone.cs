@@ -39,6 +39,7 @@ namespace AuditTestsEditor
             FloorsZone();
             ZoneFileAndCli();
             OriginSpawn();
+            SelectionUndoSpawn();
 
             foreach (var language in new[] { Lang.En, Lang.Ru })
             {
@@ -214,6 +215,42 @@ namespace AuditTestsEditor
             var again = ViewpointSet.Load(new[] { path });
             Check(again.zone.Count == 3 && again.zone[2].center == Vector3.zero, "after Redo and Save the file holds all three");
             Object.DestroyImmediate(again);
+            Object.DestroyImmediate(set);
+            DeleteViewpointFile(path);
+        }
+
+        // The real button path with a previous selection that is not the last zone (spec scenario, 3.2.1):
+        // spawning at the origin selects the new zone, Undo restores the previous selection, Redo the new one.
+        static void SelectionUndoSpawn()
+        {
+            var path = NewScene("Zone-Selection");
+            Box("Ground", new Vector3(0f, -0.1f, 0f), new Vector3(40f, 0.2f, 40f), AuditTestAssets.Plain, true);
+            EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene());
+            DeleteViewpointFile(path);
+            var set = ViewpointSet.Load(new[] { path });
+            set.zone.Add(new ZoneRect { center = new Vector3(10f, 0f, 10f), size = new Vector2(6f, 6f) });
+            set.zone.Add(new ZoneRect { center = new Vector3(-10f, 0f, -10f), size = new Vector2(4f, 4f) });
+            set.zoneSelected = 0;
+            set.Save();
+            var window = ScriptableObject.CreateInstance<AuditorWindow>();
+            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var selectedField = typeof(AuditorWindow).GetField("vpZoneSelected", flags);
+            selectedField.SetValue(window, 0);
+            var clicked = typeof(AuditorWindow).GetMethod("AddZoneAtOriginClicked", flags);
+            var sync = typeof(AuditorWindow).GetMethod("SyncZoneSelection", flags);
+            Check(clicked != null && sync != null && selectedField != null, "the window spawn/sync methods exist for the real-path test");
+            clicked.Invoke(window, new object[] { set });
+            Check(set.zone.Count == 3 && set.zoneSelected == 2 && (int)selectedField.GetValue(window) == 2,
+                "spawn at the origin from selection 0 (not the last): the new zone 2 is selected");
+            Undo.PerformUndo();
+            sync.Invoke(window, new object[] { set });
+            Check(set.zone.Count == 2 && set.zoneSelected == 0 && (int)selectedField.GetValue(window) == 0,
+                "Undo of the spawn restores the previous selection 0 and removes the new zone");
+            Undo.PerformRedo();
+            sync.Invoke(window, new object[] { set });
+            Check(set.zone.Count == 3 && set.zoneSelected == 2 && (int)selectedField.GetValue(window) == 2 && set.zone[2].center == Vector3.zero,
+                "Redo brings the spawned zone back at the origin and selects it again");
+            Object.DestroyImmediate(window);
             Object.DestroyImmediate(set);
             DeleteViewpointFile(path);
         }

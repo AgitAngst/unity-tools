@@ -21,7 +21,9 @@ component of the version shown in the window) is the repository commit count at 
 
 - New "+ Zone at (0, 0, 0)" button next to "+ Rectangle Under the Camera": creates and selects a rectangle centred
   exactly at the world origin (default 10 × 10 m, 3 m high, turn 0), without raycasting or the Scene view camera.
-  Existing rectangles are kept; Undo/Redo and saving behave like the under-camera button.
+  Existing rectangles are kept; Undo/Redo and saving behave like the under-camera button. The selection is stored
+  on the set (`zoneSelected`), so Undo of spawning restores the previously selected rectangle and Redo selects
+  the spawned one again.
 - The panel grows to fit: one row per field (position, width, length, turn, height) and the two creation buttons
   on separate rows, so nothing overflows the `helpBox` background in RU or EN and the legend below the panel
   moves with the new height.

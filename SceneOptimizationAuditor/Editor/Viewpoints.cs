@@ -282,6 +282,9 @@ namespace UnityTools.SceneOptimization
         public ShadowZone shadows = new ShadowZone();
         // Where the player can be (3.0.0); empty — the whole level.
         public List<ZoneRect> zone = new List<ZoneRect>();
+        // Index of the zone rectangle selected for editing (3.2.1): kept on the set so that Undo of adding a
+        // rectangle restores the previous selection and Redo the new one; saved to the file with the set.
+        public int zoneSelected = -1;
 
         [NonSerialized] public string filePath = "";
         // The file on disk could not be read: the next Save backs it up as .broken-<date> instead of overwriting it silently.
