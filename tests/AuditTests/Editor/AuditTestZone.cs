@@ -33,9 +33,12 @@ namespace AuditTestsEditor
             Check(turned.Contains(new Vector3(1.9f, 1f, 4.9f)) && !turned.Contains(new Vector3(4.9f, 1f, 1.9f)), "turned by 90°: width along Z");
             Check(Mathf.Abs(turned.Area - 40f) < 0.01f, "area 40 m²");
 
+            HeightRangeAndOrigin();
+            PositionZone();
             NavMeshZone();
             FloorsZone();
             ZoneFileAndCli();
+            OriginSpawn();
 
             foreach (var language in new[] { Lang.En, Lang.Ru })
             {
@@ -128,6 +131,91 @@ namespace AuditTestsEditor
             var below = ViewpointPlacer.Place(settings, new System.Collections.Generic.List<ZoneRect> { ground, under }, out step);
             Check(below.Count > 0 && below.All(p => Mathf.Abs(p.position.y - 1.7f) < 0.05f) && below.Any(p => under.Contains(p.position)),
                 "ground floor rectangles, one of them under the upper floor: viewpoints on the ground only, under the upper floor too");
+        }
+
+        // The height range rule and the origin factory (3.2.1), pure model, no scene.
+        static void HeightRangeAndOrigin()
+        {
+            var z = new ZoneRect { center = new Vector3(0f, 1f, 0f), height = 3f };
+            z.SetHeightRange(0f, 4f, false);
+            Check(Mathf.Abs(z.center.y) < 0.01f && Mathf.Abs(z.height - 4f) < 0.01f, "a valid height range applies as typed: floor 0, height 4");
+            z.SetHeightRange(5f, 4f, false);
+            Check(Mathf.Abs(z.center.y - 5f) < 0.01f && Mathf.Abs(z.height - ZoneRect.MinSize) < 0.01f,
+                "top typed below the floor: the floor stays at 5, the height becomes the minimum, the shown top is 5.5");
+            z.SetHeightRange(5f, 4f, true);
+            Check(Mathf.Abs(z.center.y - 3.5f) < 0.01f && Mathf.Abs(z.height - ZoneRect.MinSize) < 0.01f,
+                "floor typed above the top: the top stays at 4, the floor moves down to 3.5");
+            z.SetHeightRange(2f, 2f, true);
+            Check(Mathf.Abs(z.center.y - 1.5f) < 0.01f && Mathf.Abs(z.height - ZoneRect.MinSize) < 0.01f, "equal bounds, floor edited: floor 1.5, height the minimum");
+            z.SetHeightRange(2f, 2f, false);
+            Check(Mathf.Abs(z.center.y - 2f) < 0.01f && Mathf.Abs(z.height - ZoneRect.MinSize) < 0.01f, "equal bounds, top edited: floor 2, height the minimum");
+            z.SetHeightRange(1f, 1.5f, false);
+            Check(Mathf.Abs(z.center.y - 1f) < 0.01f && Mathf.Abs(z.height - ZoneRect.MinSize) < 0.01f, "a range of exactly the minimum applies as typed");
+
+            var origin = ZoneRect.AtOrigin();
+            Check(origin.center == Vector3.zero && origin.size == new Vector2(ZoneRect.DefaultSize, ZoneRect.DefaultSize) &&
+                  Mathf.Abs(origin.height - ZoneRect.DefaultHeight) < 0.01f && Mathf.Abs(origin.yaw) < 0.01f,
+                "a zone at the origin: centre (0, 0, 0), 10 × 10 m, 3 m high, turn 0");
+        }
+
+        // A typed world position (3.2.1): exact centre, Undo, and placement filtering at the new position.
+        static void PositionZone()
+        {
+            var path = NewScene("Zone-Position");
+            Box("Ground", new Vector3(0f, -0.1f, 0f), new Vector3(40f, 0.2f, 40f), AuditTestAssets.Plain, true);
+            EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene());
+            DeleteViewpointFile(path);
+            var set = ViewpointSet.Load(new[] { path });
+            var r = new ZoneRect { center = Vector3.zero, size = new Vector2(10f, 4f), yaw = 45f, height = 3f };
+            set.zone.Add(r);
+            Undo.RecordObject(set, "Edit Player Zone");
+            r.center = new Vector3(5f, 1.5f, -3f);
+            Check(r.Contains(new Vector3(5f, 2.5f, -3f)) && !r.Contains(new Vector3(0f, 1.5f, 0f)) &&
+                  ViewpointPlacer.InZone(new Vector3(5f, 1.7f, -3f), set.zone) && !ViewpointPlacer.InZone(new Vector3(0f, 1.7f, 0f), set.zone),
+                "typed position (5, 1.5, -3) of a turned zone: the floor centre stands exactly there, the old place is outside");
+            Undo.PerformUndo();
+            Check(r.center == Vector3.zero, "Undo brings the typed position back to (0, 0, 0)");
+            r.center = new Vector3(5f, 1.5f, -3f);
+            var settings = new PlacementSettings { navMesh = false, teleports = false, cameras = false, rays = true, step = 2f };
+            float step;
+            var placed = ViewpointPlacer.Place(settings, set.zone, out step);
+            log.AppendLine("position rays: " + placed.Count + " viewpoints at the typed position");
+            Check(placed.Count > 0 && placed.All(p => ViewpointPlacer.InZone(p.position, set.zone)),
+                "rays are placed by the zone at its typed position (" + placed.Count + "), every one inside it");
+            Object.DestroyImmediate(set);
+        }
+
+        // Spawn at the origin (3.2.1): a third rectangle, selected, existing ones kept, Undo/Redo and the file.
+        static void OriginSpawn()
+        {
+            var path = NewScene("Zone-Origin");
+            Box("Ground", new Vector3(0f, -0.1f, 0f), new Vector3(40f, 0.2f, 40f), AuditTestAssets.Plain, true);
+            EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene());
+            DeleteViewpointFile(path);
+            var set = ViewpointSet.Load(new[] { path });
+            var first = new ZoneRect { center = new Vector3(10f, 0f, 10f), size = new Vector2(6f, 6f), height = 3f };
+            var second = new ZoneRect { center = new Vector3(-10f, 0f, -10f), size = new Vector2(4f, 8f), yaw = 30f, height = 2f };
+            set.zone.Add(first);
+            set.zone.Add(second);
+            int picked = AuditorWindow.AddZoneAtOrigin(set);
+            Check(picked == 2 && set.zone.Count == 3 && set.zone[2].center == Vector3.zero &&
+                  set.zone[2].size == new Vector2(10f, 10f) && Mathf.Abs(set.zone[2].height - 3f) < 0.01f && Mathf.Abs(set.zone[2].yaw) < 0.01f &&
+                  set.zone[0].center == first.center && set.zone[0].size == first.size &&
+                  set.zone[1].center == second.center && set.zone[1].size == second.size && Mathf.Abs(set.zone[1].yaw - 30f) < 0.01f,
+                "spawn at the origin with two rectangles present: a third appears selected at (0, 0, 0), the other two unchanged");
+            var saved = ViewpointSet.Load(new[] { path });
+            Check(saved.zone.Count == 3 && saved.zone[2].center == Vector3.zero, "the viewpoint file contains all three rectangles");
+            Object.DestroyImmediate(saved);
+            Undo.PerformUndo();
+            Check(set.zone.Count == 2, "Undo removes the spawned rectangle");
+            Undo.PerformRedo();
+            Check(set.zone.Count == 3 && set.zone[2].center == Vector3.zero, "Redo brings the spawned rectangle back at the origin");
+            set.Save();
+            var again = ViewpointSet.Load(new[] { path });
+            Check(again.zone.Count == 3 && again.zone[2].center == Vector3.zero, "after Redo and Save the file holds all three");
+            Object.DestroyImmediate(again);
+            Object.DestroyImmediate(set);
+            DeleteViewpointFile(path);
         }
 
         // The zone is kept in the viewpoint file; -auditViewpoints places inside it when the file has no viewpoints yet.

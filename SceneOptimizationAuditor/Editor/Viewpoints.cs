@@ -161,6 +161,33 @@ namespace UnityTools.SceneOptimization
 
         public float Area { get { return size.x * size.y; } }
 
+        // A rectangle at the world origin with the default size, height and no turn (3.2.1), no raycast, no camera.
+        public static ZoneRect AtOrigin()
+        {
+            return new ZoneRect { center = Vector3.zero };
+        }
+
+        // The height range by absolute Y: a valid range applies as typed; when it is too small, the bound the
+        // user edited wins and the other one shifts so the height is the minimum (3.2.1).
+        public void SetHeightRange(float from, float to, bool editedFrom)
+        {
+            if (to - from >= MinSize)
+            {
+                center.y = from;
+                height = to - from;
+            }
+            else if (editedFrom)
+            {
+                center.y = to - MinSize;
+                height = MinSize;
+            }
+            else
+            {
+                center.y = from;
+                height = MinSize;
+            }
+        }
+
         // A viewpoint (the eye) inside the box: within the rectangle seen from above and between the floor and the top.
         public bool Contains(Vector3 point)
         {

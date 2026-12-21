@@ -3,6 +3,29 @@
 Detailed history of the SceneOptimizationAuditor utility. Newest first. The build number (the fourth
 component of the version shown in the window) is the repository commit count at that commit.
 
+## 3.2.1 — player zone position by numbers and spawn at the origin
+
+### Numeric position, honest size labels, deterministic height (tasks 1.x–2.x)
+
+- The player-zone panel now edits the rectangle's world position numerically: X/Y/Z fields for the centre of its
+  floor (`center`), applied with Undo and saved to the viewpoint file like size/turn/height; no grid-snap mode.
+  The fields are delayed (commit on Enter or focus loss), so typing negative or fractional values is not fought by
+  clamping and the keyboard focus stays in the field.
+- Size is two fields, "Width, m" and "Length, m", measured along the rectangle's own rotated axes (clamped to the
+  0.5 m minimum), instead of one `Vector2Field` whose X/Y sub-labels promised world axes on a turned zone.
+- The height range (absolute floor Y to top Y) is applied by `ZoneRect.SetHeightRange`: a valid range applies as
+  typed; when it is too small, the bound the user just edited wins and the other bound shifts so the height is the
+  minimum — the corrected value is shown in the field instead of silently discarding the typed top.
+
+### Spawn at the world origin (task 3.x)
+
+- New "+ Zone at (0, 0, 0)" button next to "+ Rectangle Under the Camera": creates and selects a rectangle centred
+  exactly at the world origin (default 10 × 10 m, 3 m high, turn 0), without raycasting or the Scene view camera.
+  Existing rectangles are kept; Undo/Redo and saving behave like the under-camera button.
+- The panel grows to fit: one row per field (position, width, length, turn, height) and the two creation buttons
+  on separate rows, so nothing overflows the `helpBox` background in RU or EN and the legend below the panel
+  moves with the new height.
+
 ## 3.2.0 — one-button scene optimization into an isolated copy
 
 ### One button (tasks 1.x)

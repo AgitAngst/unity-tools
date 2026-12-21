@@ -17,7 +17,7 @@ namespace AuditTestsEditor
     //     -shotOut E:/.../window.png [-shotLang ru|en] [-shotTab <tab index>] [-shotEmpty] [-shotSkin light|dark] [-shotExpand critical|all]
     //     [-shotWidth <px>] [-shotViewpoints [-shotTour headset|noheadset] | -shotViewpointsEmpty]
     //     [-shotLight atlases|objects|lights|probes|reflections|shadows] [-shotScope build|folder|selection] [-shotGain on|off] [-shotCopies] [-shotHeavy tris|dc|tex]
-    //     [-shotHelp <checkId>] [-shotStart] [-shotBars] [-shotRecheck] [-shotDropped] [-shotPoint] [-shotAdvice [shader]] [-shotZone]
+    //     [-shotHelp <checkId>] [-shotStart] [-shotBars] [-shotRecheck] [-shotDropped] [-shotPoint] [-shotAdvice [shader]] [-shotZone] [-shotZonePanel]
     public static class AuditTestShots
     {
         static AuditorWindow window;
@@ -120,6 +120,7 @@ namespace AuditTestsEditor
                 window.position = new Rect(1050, 80, 560, 860);
             }
             if (HasArg("-shotZone")) Invoke("ZoneForShot");
+            if (HasArg("-shotZonePanel")) { Invoke("ZoneForShot"); SetField("tab", 1); }
             if (HasArg("-shotTour")) Invoke("TourForShot", Arg("-shotTour") != "noheadset");
             if (HasArg("-shotLight"))
             {
@@ -195,8 +196,31 @@ namespace AuditTestsEditor
                 if (look != null) look.Invoke(null, new object[] { new Vector3(34f, 24f, -34f), -45f, 28f });
                 SceneView.RepaintAll();
             }
+            if (frames == 12 && HasArg("-shotZonePanel"))
+            {
+                // Turn the shot zone by 45° (its width/length are its own axes), open zone editing and frame it:
+                // the panel in the Scene view corner is what the shot captures, through the main editor window.
+                var setField = typeof(AuditorWindow).GetField("vpSet", BindingFlags.Instance | BindingFlags.NonPublic);
+                var set = setField != null ? setField.GetValue(window) as ViewpointSet : null;
+                if (set != null && set.zone.Count > 0)
+                {
+                    set.zone[0].yaw = 45f;
+                    set.Save();
+                    SetField("tab", 1);
+                    Invoke("EditZone", true, null);
+                    var view = SceneView.lastActiveSceneView;
+                    if (view != null)
+                    {
+                        view.pivot = set.zone[0].center + Vector3.up * 1f;
+                        view.rotation = Quaternion.Euler(50f, -45f, 0f);
+                        view.size = 30f;
+                        view.Repaint();
+                    }
+                }
+                SceneView.RepaintAll();
+            }
             if (frames == 40) File.WriteAllText(output + ".ready",
-                HasArg("-shotAutoHeat") ? "TestProject2019" :
+                HasArg("-shotAutoHeat") || HasArg("-shotZonePanel") ? "TestProject2019" :
                 previewWindow != null ? Strings.Get("ui.auto.title") : Strings.Get("ui.title"));
             bool done = File.Exists(output + ".done");
             if (frames < 40 || (!done && EditorApplication.timeSinceStartup - started < 120)) return;

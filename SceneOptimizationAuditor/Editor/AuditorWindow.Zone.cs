@@ -123,9 +123,12 @@ namespace UnityTools.SceneOptimization
             }
         }
 
+        // One row per field: the position label with X/Y/Z under it, width, length, turn and height over the
+        // title, the count and the selected line, plus two rows of creation buttons (3.2.1). The legend below
+        // the panel follows it.
         float ZonePanelHeight(ViewpointSet set)
         {
-            return vpZoneSelected >= 0 && vpZoneSelected < set.zone.Count ? 196f : 118f;
+            return vpZoneSelected >= 0 && vpZoneSelected < set.zone.Count ? 276f : 142f;
         }
 
         // The panel in the top left corner of the Scene view while editing.
@@ -144,36 +147,58 @@ namespace UnityTools.SceneOptimization
             {
                 var r = set.zone[vpZoneSelected];
                 GUILayout.Label(Strings.Format("ui.vp.zone.selected", vpZoneSelected + 1), EditorStyles.miniBoldLabel);
+                float oldFrom = r.center.y;
+                float oldTo = r.center.y + r.height;
                 EditorGUI.BeginChangeCheck();
                 EditorGUIUtility.labelWidth = 90f;
-                // Without wide mode the two numbers go under the label and the panel runs over its height.
-                bool wide = EditorGUIUtility.wideMode;
-                EditorGUIUtility.wideMode = true;
-                var size = EditorGUILayout.Vector2Field(Strings.Get("ui.vp.zone.size"), r.size);
-                EditorGUIUtility.wideMode = wide;
-                float yaw = EditorGUILayout.FloatField(Strings.Get("ui.vp.zone.turn"), r.yaw);
+                // Delayed fields (3.2.1): a value commits on Enter or focus loss, so typing a minus or a
+                // fraction is not fought by clamping or a repaint and the keyboard focus stays in the field.
+                // EditorGUILayout has no DelayedVector3Field in 2019.4, so X/Y/Z are three delayed floats.
+                // The label on its own line (3.2.1): beside three fields it pushed Z out of the panel
+                // and clipped the English label, as the panel shots showed.
+                GUILayout.Label(Strings.Get("ui.vp.zone.pos"));
+                EditorGUILayout.BeginHorizontal();
+                GUILayout.Label("X", GUILayout.Width(12f));
+                float posX = EditorGUILayout.DelayedFloatField(r.center.x);
+                GUILayout.Label("Y", GUILayout.Width(12f));
+                float posY = EditorGUILayout.DelayedFloatField(r.center.y);
+                GUILayout.Label("Z", GUILayout.Width(12f));
+                float posZ = EditorGUILayout.DelayedFloatField(r.center.z);
+                EditorGUILayout.EndHorizontal();
+                var position = new Vector3(posX, posY, posZ);
+                float width = EditorGUILayout.DelayedFloatField(Strings.Get("ui.vp.zone.width"), r.size.x);
+                float length = EditorGUILayout.DelayedFloatField(Strings.Get("ui.vp.zone.length"), r.size.y);
+                float yaw = EditorGUILayout.DelayedFloatField(Strings.Get("ui.vp.zone.turn"), r.yaw);
                 EditorGUILayout.BeginHorizontal();
                 GUILayout.Label(Strings.Get("ui.vp.zone.height"), GUILayout.Width(86f));
-                float from = EditorGUILayout.FloatField(r.center.y);
+                float from = EditorGUILayout.DelayedFloatField(r.center.y);
                 GUILayout.Label("–", GUILayout.ExpandWidth(false));
-                float to = EditorGUILayout.FloatField(r.center.y + r.height);
+                float to = EditorGUILayout.DelayedFloatField(r.center.y + r.height);
                 EditorGUILayout.EndHorizontal();
                 EditorGUIUtility.labelWidth = 0f;
                 if (EditorGUI.EndChangeCheck())
                 {
                     Undo.RecordObject(set, "Edit Player Zone");
-                    r.size = new Vector2(Mathf.Max(ZoneRect.MinSize, size.x), Mathf.Max(ZoneRect.MinSize, size.y));
+                    r.center = position;
+                    r.size = new Vector2(Mathf.Max(ZoneRect.MinSize, width), Mathf.Max(ZoneRect.MinSize, length));
                     r.yaw = Mathf.Repeat(yaw, 360f);
-                    r.center.y = from;
-                    r.height = Mathf.Max(ZoneRect.MinSize, to - from);
+                    // The position Y and the height floor are one field; the height rule applies only when
+                    // one of its bounds was actually edited, so typing a position cannot be overwritten by it.
+                    if (from != oldFrom || to != oldTo) r.SetHeightRange(from, to, from != oldFrom);
                     set.Save();
                     SceneView.RepaintAll();
-                    Repaint();
                 }
             }
             GUILayout.FlexibleSpace();
-            EditorGUILayout.BeginHorizontal();
+            // Two creation buttons do not fit one 300 px row in Russian (3.2.1): each on its own row.
             if (GUILayout.Button(Strings.Get("ui.vp.zone.add"), EditorStyles.miniButton)) AddZoneRect(view, set);
+            EditorGUILayout.BeginHorizontal();
+            if (GUILayout.Button(Strings.Get("ui.vp.zone.addOrigin"), EditorStyles.miniButton))
+            {
+                vpZoneSelected = AddZoneAtOrigin(set);
+                SceneView.RepaintAll();
+                Repaint();
+            }
             EditorGUI.BeginDisabledGroup(!picked);
             if (GUILayout.Button(Strings.Get("ui.vp.zone.remove"), EditorStyles.miniButton, GUILayout.ExpandWidth(false))) RemoveZoneRect(set);
             EditorGUI.EndDisabledGroup();
@@ -194,6 +219,15 @@ namespace UnityTools.SceneOptimization
             set.Save();
             SceneView.RepaintAll();
             Repaint();
+        }
+
+        // A rectangle at the world origin (3.2.1), no raycast and no camera; returns its index to select.
+        public static int AddZoneAtOrigin(ViewpointSet set)
+        {
+            Undo.RecordObject(set, "Add Player Zone Rectangle");
+            set.zone.Add(ZoneRect.AtOrigin());
+            set.Save();
+            return set.zone.Count - 1;
         }
 
         // The floor is the highest surface not above the pivot (judge of 3.0.0: the first hit from above was the roof inside

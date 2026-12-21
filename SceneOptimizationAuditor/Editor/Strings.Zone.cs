@@ -27,10 +27,13 @@ namespace UnityTools.SceneOptimization
             Add("ui.vp.zone.empty", "No rectangles yet: add one under the Scene view camera, then drag its handles.",
                 "Прямоугольников ещё нет: добавьте под камерой Scene view и тяните ручки.");
             Add("ui.vp.zone.selected", "Selected: zone {0}", "Выбрана: зона {0}");
-            Add("ui.vp.zone.size", "Size, m", "Размер, м");
+            Add("ui.vp.zone.pos", "Centre (floor), m", "Центр (пол), м");
+            Add("ui.vp.zone.width", "Width, m", "Ширина, м");
+            Add("ui.vp.zone.length", "Length, m", "Длина, м");
             Add("ui.vp.zone.turn", "Turn, °", "Поворот, °");
             Add("ui.vp.zone.height", "Height, m", "Высота, м");
             Add("ui.vp.zone.add", "+ Rectangle Under the Camera", "+ Прямоугольник под камерой");
+            Add("ui.vp.zone.addOrigin", "+ Zone at (0, 0, 0)", "+ Зона в (0, 0, 0)");
             Add("ui.vp.zone.remove", "Remove", "Удалить");
             Add("ui.vp.zone.done", "Done", "Готово");
             Add("ui.vp.zone.label", "zone {0}", "зона {0}");

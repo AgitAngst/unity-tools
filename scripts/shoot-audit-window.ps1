@@ -43,6 +43,11 @@ $shots = @(
     @("zone-ru-dark", "ru", "dark", @("-shotTab", "1", "-shotViewpoints", "-shotZone")),
     @("zone-en-dark", "en", "dark", @("-shotTab", "1", "-shotViewpoints", "-shotZone")),
     @("zone-narrow-ru-dark", "ru", "dark", @("-shotTab", "1", "-shotViewpoints", "-shotZone", "-shotWidth", "560")),
+    # The zone panel itself in the Scene view corner (3.2.1): the editor main window is captured, on a turned
+    # zone; the narrow one temporarily shrinks the editor window so the Scene view is below 570 px.
+    @("zone-panel-ru-dark", "ru", "dark", @("-shotTab", "1", "-shotViewpoints", "-shotZonePanel")),
+    @("zone-panel-en-dark", "en", "dark", @("-shotTab", "1", "-shotViewpoints", "-shotZonePanel")),
+    @("zone-panel-narrow-ru-dark", "ru", "dark", @("-shotTab", "1", "-shotViewpoints", "-shotZonePanel")),
     # The tour on made-up numbers: with and without the headset, wide and narrow.
     @("tour-ru-dark", "ru", "dark", @("-shotTab", "1", "-shotViewpoints", "-shotTour", "headset")),
     @("tour-en-dark", "en", "dark", @("-shotTab", "1", "-shotViewpoints", "-shotTour", "headset")),
@@ -114,7 +119,9 @@ foreach ($shot in $shots) {
     while (-not (Test-Path "$png.ready") -and (Test-AuditServer) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
     if (Test-Path "$png.ready") {
         $title = Get-Content "$png.ready" -Raw -Encoding UTF8
-        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "window-shot.ps1") -Title $title.Trim() -Out $png
+        $shotArgs = @("-Title", $title.Trim(), "-Out", $png)
+        if ($name -like "*panel-narrow*") { $shotArgs += @("-ResizeWidth", "2200") }
+        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "window-shot.ps1") @shotArgs
     }
     else { Write-Output "$name : window did not open" }
     Set-Content -Path "$png.done" -Value "done"
