@@ -109,6 +109,10 @@ namespace UnityTools.SceneOptimization
 
             GUILayout.Space(8f);
             GUILayout.Label(Strings.Get("ui.h.trend"), EditorStyles.boldLabel);
+            // The legend sits under the heading (3.4.0 fix): at the page end on a narrow window
+            // it was cut by the viewport edge and read as clipped text.
+            GUILayout.Label(Strings.Get("ui.h.trend.note"), wrapMini);
+            GUILayout.Space(4f);
             DrawTrends(h.points);
             GUILayout.Space(8f);
             GUILayout.Label(Strings.Format("ui.h.points", count), EditorStyles.boldLabel);
@@ -147,7 +151,7 @@ namespace UnityTools.SceneOptimization
             Trend("ui.budget.drawCalls", points.Select(p => (double)p.drawCalls).ToList(), InfoColor, null,
                 last.drawCalls, last.drawCalls - first.drawCalls, false);
             Trend("ui.budget.texMem", points.Select(p => p.textureMemoryMB).ToList(), StateColor(last.textureMemoryMB, last.textureMemoryLimitMB),
-                last.textureMemoryLimitMB, last.textureMemoryMB, last.textureMemoryMB - first.textureMemoryMB, false);
+                last.textureMemoryLimitMB, last.textureMemoryMB, last.textureMemoryMB - first.textureMemoryMB, false, Strings.Get("ui.mb"));
             if (points.Any(p => p.lightmapMB > 0))
             {
                 var mb = points.Select(p => p.lightmapMB >= 0 ? p.lightmapMB : double.NaN).ToList();
@@ -155,7 +159,7 @@ namespace UnityTools.SceneOptimization
                 var firstMap = points.Skip(from).Take(to - from + 1).FirstOrDefault(p => p.lightmapMB >= 0);
                 Trend("ui.h.lightmapMem", mb, lastMap != null ? StateColor(lastMap.lightmapMB, lastMap.lightmapLimitMB) : OkColor,
                     lastMap != null ? lastMap.lightmapLimitMB : (double?)null, lastMap != null ? lastMap.lightmapMB : double.NaN,
-                    lastMap != null && firstMap != null ? lastMap.lightmapMB - firstMap.lightmapMB : 0, false);
+                    lastMap != null && firstMap != null ? lastMap.lightmapMB - firstMap.lightmapMB : 0, false, Strings.Get("ui.mb"));
             }
             if (points.Any(p => p.hasProfiler))
             {
@@ -194,7 +198,6 @@ namespace UnityTools.SceneOptimization
                 var slow = points.Select(p => p.hasTour ? (double)p.tourSlow : double.NaN).ToList();
                 Trend("ui.h.tour.slow", slow, WarningColor, null, lastTour != null ? lastTour.tourSlow : double.NaN, both ? lastTour.tourSlow - firstTour.tourSlow : 0, false);
             }
-            GUILayout.Label(Strings.Get("ui.h.trend.note"), wrapMini);
         }
 
         static Color StateColor(double value, double limit)
@@ -203,7 +206,7 @@ namespace UnityTools.SceneOptimization
         }
 
         // One row: label, line over the points (NaN leaves a gap), dashed limit, value at B and change since A.
-        void Trend(string key, List<double> values, Color color, double? limit, double value, double delta, bool higherIsBetter)
+        void Trend(string key, List<double> values, Color color, double? limit, double value, double delta, bool higherIsBetter, string unit = "")
         {
             var rect = EditorGUILayout.GetControlRect(false, 34f);
             float labelWidth = Mathf.Min(LabelColumn, rect.width * 0.35f);
@@ -249,7 +252,7 @@ namespace UnityTools.SceneOptimization
                 Handles.color = Color.white;
             }
             var valueRect = new Rect(area.xMax + 6f, rect.y, valueWidth, rect.height);
-            GUI.Label(new Rect(valueRect.x, valueRect.y, valueRect.width, rect.height / 2f), double.IsNaN(value) ? Strings.Get("ui.na") : FormatNumber(value));
+            GUI.Label(new Rect(valueRect.x, valueRect.y, valueRect.width, rect.height / 2f), double.IsNaN(value) ? Strings.Get("ui.na") : FormatNumber(value) + unit);
             if (Math.Abs(delta) > 0.0001)
             {
                 bool better = higherIsBetter ? delta > 0 : delta < 0;

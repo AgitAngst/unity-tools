@@ -745,6 +745,32 @@ namespace AuditTestsEditor
                 Check(all, "all polish string keys exist (RU+EN table)");
             }
 
+            // 6.x: card keyboard handling — stable control names and Enter/Return toggling only
+            // on the focused card (Space remains the Toggle's own keyboard path). The helpers are
+            // internal to the utility assembly, so drive them by reflection like other checks.
+            {
+                var cardName = typeof(AuditorWindow).GetMethod("CardControlName", BindingFlags.NonPublic | BindingFlags.Static);
+                var enterPressed = typeof(AuditorWindow).GetMethod("CardEnterPressed", BindingFlags.NonPublic | BindingFlags.Static);
+                Check(cardName != null && enterPressed != null, "card keyboard helpers exist");
+                if (cardName != null && enterPressed != null)
+                {
+                    Check((string)cardName.Invoke(null, new object[] { Severity.Critical }) == "card.Critical" &&
+                          (string)cardName.Invoke(null, new object[] { Severity.Warning }) == "card.Warning" &&
+                          (string)cardName.Invoke(null, new object[] { Severity.Info }) == "card.Info",
+                        "severity cards carry stable control names card.<Severity>");
+                    Func<string, Event, bool> pressed = (name, e) =>
+                        (bool)enterPressed.Invoke(null, new object[] { name, e });
+                    var enter = new Event { type = EventType.KeyDown, keyCode = KeyCode.Return };
+                    var keypad = new Event { type = EventType.KeyDown, keyCode = KeyCode.KeypadEnter };
+                    var space = new Event { type = EventType.KeyDown, keyCode = KeyCode.Space };
+                    Check(pressed("card.Warning", enter), "Enter toggles the focused card");
+                    Check(pressed("card.Info", keypad), "KeypadEnter toggles the focused card");
+                    Check(!pressed("card.Warning", space), "Space is left to the Toggle itself");
+                    Check(!pressed("problems.search", enter), "Enter outside a card does nothing");
+                    Check(!pressed(null, enter), "Enter with no focus does nothing");
+                }
+            }
+
             // 5.x: the Problems header preference stays keyed per project (default flipped to
             // folded in 3.4.0; a stored choice is still respected).
             {

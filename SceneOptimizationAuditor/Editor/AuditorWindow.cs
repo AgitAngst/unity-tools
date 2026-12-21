@@ -158,6 +158,9 @@ namespace UnityTools.SceneOptimization
         [NonSerialized] Texture playIcon;
         [NonSerialized] Texture refreshIcon;
         [NonSerialized] GUIStyle runButton;
+        // The hidden-count banner box with slimmer padding (3.4.0 header budget): the stock
+        // helpBox padding alone cost the compact Problems header several pixels.
+        [NonSerialized] GUIStyle hiddenBanner;
 
         [MenuItem("Tools/VR Scene Optimization Audit")]
         public static void Open()
@@ -229,6 +232,7 @@ namespace UnityTools.SceneOptimization
             gainTotal = new GUIStyle(EditorStyles.boldLabel) { wordWrap = true };
             gainTotal.normal.textColor = TextOk;
             runButton = new GUIStyle(GUI.skin.button) { fontStyle = FontStyle.Bold, fixedHeight = 0f };
+            hiddenBanner = new GUIStyle(EditorStyles.helpBox) { padding = new RectOffset(6, 6, 3, 3) };
             refreshIcon = EditorGUIUtility.IconContent("Refresh").image;
             InitHelpStyles();
             stylesReady = true;

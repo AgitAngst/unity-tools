@@ -66,8 +66,9 @@ namespace UnityTools.SceneOptimization
 
             var scope = new GUIContent(Strings.Format("ui.scope.button", ScopeLabel()), Strings.Get("ui.scope.tip"));
             var dropStyle = (GUIStyle)"DropDownButton";
-            // The style's size leaves no room for its arrow.
-            float scopeWidth = Mathf.Min(dropStyle.CalcSize(scope).x + 18f, Mathf.Max(120f, optRect.x - rect.x - 24f));
+            // The style's size leaves no room for its arrow: RU «Открытые сцены» drew the arrow
+            // over the last letters (+18 was not enough measured on the after frames, 3.4.0 fix).
+            float scopeWidth = Mathf.Min(dropStyle.CalcSize(scope).x + 30f, Mathf.Max(120f, optRect.x - rect.x - 24f));
             var scopeRect = new Rect(rect.x + 8f, rect.y + 8f, scopeWidth, 20f);
             if (EditorGUI.DropdownButton(scopeRect, scope, FocusType.Passive, dropStyle)) ScopeMenu();
 

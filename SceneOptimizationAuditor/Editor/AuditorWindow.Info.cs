@@ -49,10 +49,13 @@ namespace UnityTools.SceneOptimization
             }
         }
 
-        // In a horizontal row: returns the open state after this press.
+        // In a horizontal row: returns the open state after this press. The control name is
+        // stable across layout changes (a neighbouring ⓘ opening must not move keyboard focus),
+        // and the tooltip carries the accessible name «Подробнее: <parameter>».
         bool InfoButton(string id, string paramText)
         {
             bool open = InfoIsOpen(id);
+            GUI.SetNextControlName("info." + id);
             if (GUILayout.Button(InfoContent(paramText), InfoButtonStyle, GUILayout.Width(18f), GUILayout.Height(18f)))
                 open = InfoToggle(id);
             return open;
@@ -62,9 +65,21 @@ namespace UnityTools.SceneOptimization
         bool InfoButton(Rect rect, string id, string paramText)
         {
             bool open = InfoIsOpen(id);
+            GUI.SetNextControlName("info." + id);
             if (GUI.Button(rect, InfoContent(paramText), InfoButtonStyle))
                 open = InfoToggle(id);
             return open;
+        }
+
+        // Like InfoText, for a composed text (a summary's parts) instead of a Strings key.
+        void InfoLabel(string id, string text)
+        {
+            if (!InfoIsOpen(id) || string.IsNullOrEmpty(text)) return;
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Space(8f);
+            GUILayout.Label(text, wrapMini);
+            GUILayout.Space(8f);
+            EditorGUILayout.EndHorizontal();
         }
 
         // The explanation under the row, shown only while its ⓘ is open.

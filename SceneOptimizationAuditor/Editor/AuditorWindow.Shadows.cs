@@ -184,6 +184,7 @@ namespace UnityTools.SceneOptimization
             EditorGUILayout.BeginHorizontal();
             GUILayout.Space(8f);
             GUILayout.Label(new GUIContent(Strings.Get("ui.search"), Strings.Get("ui.sh.search.tip")), GUILayout.ExpandWidth(false));
+            GUI.SetNextControlName("shadows.search");
             var text = GUILayout.TextField(shSearch ?? "", searchField, GUILayout.MinWidth(140f), GUILayout.MaxWidth(320f));
             if (GUILayout.Button(GUIContent.none, searchCancel))
             {

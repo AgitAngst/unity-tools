@@ -34,20 +34,36 @@ namespace UnityTools.SceneOptimization
             GUILayout.Space(8f);
             EditorGUILayout.EndHorizontal();
 
+            // RU labels do not fit one toolbar row at 560 px (the filter and its ⓘ left the
+            // frame on the 3.4.0 after frames): measure and wrap like the Light tab does.
+            var scanBtn = new GUIContent(" " + Strings.Get("ui.lm.scan"), playIcon, Strings.Get("ui.lm.scan.tip"));
+            var turnOnPre = lmRows != null ? LightmapUvReport.TurnOnFixes(lmRows) : new List<AuditIssue>();
+            var enableBtn = new GUIContent(Strings.Format("ui.lm.enableAll", turnOnPre.Count), Strings.Get("ui.fix.tip"));
+            var csvBtn = new GUIContent(Strings.Get("ui.lm.csv"));
+            var onlyBtn = new GUIContent(Strings.Get("ui.lm.onlyProblems"));
+            var tb = EditorStyles.toolbarButton;
+            bool twoRows = tb.CalcSize(scanBtn).x + tb.CalcSize(enableBtn).x + tb.CalcSize(csvBtn).x + tb.CalcSize(onlyBtn).x + 46f > position.width;
+
             EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
-            if (GUILayout.Button(new GUIContent(" " + Strings.Get("ui.lm.scan"), playIcon, Strings.Get("ui.lm.scan.tip")), EditorStyles.toolbarButton, GUILayout.ExpandWidth(false)))
+            if (GUILayout.Button(scanBtn, EditorStyles.toolbarButton, GUILayout.ExpandWidth(false)))
                 EditorApplication.delayCall += ScanLightmapUvs;
-            var turnOn = lmRows != null ? LightmapUvReport.TurnOnFixes(lmRows) : new List<AuditIssue>();
+            var turnOn = turnOnPre;
             EditorGUI.BeginDisabledGroup(turnOn.Count == 0);
-            if (GUILayout.Button(new GUIContent(Strings.Format("ui.lm.enableAll", turnOn.Count), Strings.Get("ui.fix.tip")), EditorStyles.toolbarButton, GUILayout.ExpandWidth(false)))
+            if (GUILayout.Button(enableBtn, EditorStyles.toolbarButton, GUILayout.ExpandWidth(false)))
                 EditorApplication.delayCall += () => AutoFixer.Confirm(turnOn, () => EditorApplication.delayCall += ScanLightmapUvs);
             EditorGUI.EndDisabledGroup();
             EditorGUI.BeginDisabledGroup(lmRows == null || lmRows.Count == 0);
-            if (GUILayout.Button(Strings.Get("ui.lm.csv"), EditorStyles.toolbarButton, GUILayout.ExpandWidth(false)))
+            if (GUILayout.Button(csvBtn, EditorStyles.toolbarButton, GUILayout.ExpandWidth(false)))
                 EditorApplication.delayCall += SaveLightmapCsv;
             EditorGUI.EndDisabledGroup();
+            if (twoRows)
+            {
+                GUILayout.FlexibleSpace();
+                EditorGUILayout.EndHorizontal();
+                EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
+            }
             GUILayout.FlexibleSpace();
-            lmOnlyProblems = GUILayout.Toggle(lmOnlyProblems, Strings.Get("ui.lm.onlyProblems"), EditorStyles.toolbarButton, GUILayout.ExpandWidth(false));
+            lmOnlyProblems = GUILayout.Toggle(lmOnlyProblems, onlyBtn, EditorStyles.toolbarButton, GUILayout.ExpandWidth(false));
             InfoButton("lm.onlyProblems", Strings.Get("ui.lm.onlyProblems"));
             EditorGUILayout.EndHorizontal();
             InfoText("lm.onlyProblems", "ui.lm.onlyProblems.tip");

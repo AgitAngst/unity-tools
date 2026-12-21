@@ -48,7 +48,8 @@ namespace UnityTools.SceneOptimization
             }
 
             EditorGUILayout.LabelField(Strings.Get("ui.fix.intro"), wrapLabel);
-            scroll = EditorGUILayout.BeginScrollView(scroll);
+            // No horizontal bar (3.4.0 fix): rows wrap inside the window width in both skins.
+            scroll = EditorGUILayout.BeginScrollView(scroll, false, true);
             DrawGroup(Strings.Get("ui.fix.groupScene"), false);
             DrawGroup(Strings.Get("ui.fix.groupAssets"), true);
             EditorGUILayout.EndScrollView();
@@ -80,16 +81,20 @@ namespace UnityTools.SceneOptimization
                 if (!any)
                 {
                     EditorGUILayout.Space();
-                    EditorGUILayout.BeginHorizontal();
-                    EditorGUILayout.LabelField(title, EditorStyles.boldLabel);
+                    // ⓘ directly beside the header text (3.4.0 fix round): a measured label
+                    // rect, so the button neither drifts to the right edge nor widens the row.
+                    var headRect = EditorGUILayout.GetControlRect(false, 18f, GUILayout.ExpandWidth(true));
+                    float titleW = EditorStyles.boldLabel.CalcSize(new GUIContent(title)).x + 4f;
+                    GUI.Label(new Rect(headRect.x, headRect.y, titleW, headRect.height), title, EditorStyles.boldLabel);
                     string infoId = assets ? "fix.assets" : "fix.scene";
                     bool open = infoOpen.Contains(infoId);
-                    if (GUILayout.Button(new GUIContent("i", Strings.Format("ui.info.more", title)), infoButtonStyle, GUILayout.Width(18f), GUILayout.Height(18f)))
+                    GUI.SetNextControlName("info." + infoId);
+                    if (GUI.Button(new Rect(headRect.x + titleW + 2f, headRect.y, 18f, 18f),
+                        new GUIContent("i", Strings.Format("ui.info.more", title)), infoButtonStyle))
                     {
                         if (open) infoOpen.Remove(infoId); else infoOpen.Add(infoId);
                         open = !open;
                     }
-                    EditorGUILayout.EndHorizontal();
                     if (open)
                         EditorGUILayout.LabelField(Strings.Get(assets ? "ui.fix.groupAssets.tip" : "ui.fix.groupScene.tip"), wrapMini);
                     any = true;

@@ -32,6 +32,7 @@ namespace UnityTools.SceneOptimization
             if (infoButtonStyle == null)
                 infoButtonStyle = new GUIStyle(EditorStyles.miniButton) { fontStyle = FontStyle.Bold, fontSize = 11 };
             bool open = infoOpen.Contains(id);
+            GUI.SetNextControlName("info." + id);
             if (GUILayout.Button(new GUIContent("i", Strings.Format("ui.info.more", paramText)), infoButtonStyle, GUILayout.Width(18f), GUILayout.Height(18f)))
             {
                 if (open) infoOpen.Remove(id); else infoOpen.Add(id);
@@ -312,6 +313,7 @@ namespace UnityTools.SceneOptimization
                 Strings.Get(op.prepOnly ? "ui.auto.prepOnly" : op.gainApprox ? "ui.auto.approx" : "ui.auto.exact") +
                 (op.hasConflict ? "\n" + Strings.Get("ui.auto.conflict") : ""));
             GUILayout.Label(gain, gainStyle, GUILayout.Width(190f));
+            GUILayout.Space(10f);
             EditorGUILayout.EndHorizontal();
         }
 

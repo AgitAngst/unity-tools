@@ -133,8 +133,10 @@ namespace UnityTools.SceneOptimization
             GUILayout.Label(Strings.Get("ui.empty.text"), emptyText);
             GUILayout.Space(12f);
 
-            // Cards of equal width side by side; on a narrow window one under another.
-            float inner = position.width - 48f;
+            // Cards of equal width side by side; on a narrow window one under another. The extra
+            // 16 px reserve the vertical scrollbar: without it the scroll view grew a horizontal
+            // bar on the first-run screen (visible on the 3.4.0 after frames).
+            float inner = position.width - 64f;
             float step = wide ? (inner - 8f) / 3f : inner;
             var texts = new[] { GpuStepText(), Strings.Get("ui.start.scope.text"), Strings.Get("ui.start.run.text") };
             float textHeight = wide ? texts.Max(t => stepText.CalcHeight(new GUIContent(t), step - 12f)) : 0f;

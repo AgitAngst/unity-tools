@@ -22,12 +22,12 @@ namespace UnityTools.SceneOptimization
             bool running = ProfilerCapture.IsRunning;
             EditorGUI.BeginDisabledGroup(running);
             EditorGUILayout.BeginHorizontal();
-            ProfilerCapture.Frames = Mathf.Clamp(EditorGUILayout.IntField(new GUIContent(Strings.Get("ui.prof.frames"), Strings.Get("ui.prof.frames.tip")), ProfilerCapture.Frames, GUILayout.Width(340f)), 30, 5000);
+            ProfilerCapture.Frames = Mathf.Clamp(EditorGUILayout.IntField(new GUIContent(Strings.Get("ui.prof.frames"), Strings.Get("ui.prof.frames.tip")), ProfilerCapture.Frames, GUILayout.Width(210f)), 30, 5000);
             InfoButton("profiler.frames", Strings.Get("ui.prof.frames"));
             EditorGUILayout.EndHorizontal();
             InfoText("profiler.frames", "ui.prof.frames.tip");
             EditorGUILayout.BeginHorizontal();
-            ProfilerCapture.Warmup = Mathf.Clamp(EditorGUILayout.IntField(new GUIContent(Strings.Get("ui.prof.warmup"), Strings.Get("ui.prof.warmup.tip")), ProfilerCapture.Warmup, GUILayout.Width(340f)), 0, 1000);
+            ProfilerCapture.Warmup = Mathf.Clamp(EditorGUILayout.IntField(new GUIContent(Strings.Get("ui.prof.warmup"), Strings.Get("ui.prof.warmup.tip")), ProfilerCapture.Warmup, GUILayout.Width(210f)), 0, 1000);
             InfoButton("profiler.warmup", Strings.Get("ui.prof.warmup"));
             EditorGUILayout.EndHorizontal();
             InfoText("profiler.warmup", "ui.prof.warmup.tip");
@@ -50,7 +50,8 @@ namespace UnityTools.SceneOptimization
             EditorGUILayout.EndHorizontal();
 
             EditorGUILayout.BeginHorizontal();
-            compare = EditorGUILayout.ToggleLeft(new GUIContent(Strings.Get("ui.prof.compare"), Strings.Get("ui.prof.compare.tip")), compare, GUILayout.Width(260f));
+            var compareContent = new GUIContent(Strings.Get("ui.prof.compare"), Strings.Get("ui.prof.compare.tip"));
+            compare = EditorGUILayout.ToggleLeft(compareContent, compare, GUILayout.Width(EditorStyles.label.CalcSize(compareContent).x + 24f));
             InfoButton("profiler.compare", Strings.Get("ui.prof.compare"));
             EditorGUILayout.EndHorizontal();
             InfoText("profiler.compare", "ui.prof.compare.tip");

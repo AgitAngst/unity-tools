@@ -48,6 +48,9 @@ namespace UnityTools.SceneOptimization
         // point's details stay pinned under it, visible at the minimum window height.
         [SerializeField] Vector2 vpTableScroll;
         [SerializeField] Vector2 vpDetailsScroll;
+        // Measured on Repaint (3.4.0 fix): where the table starts, so the details area gets the
+        // exact remaining height instead of an ExpandHeight guess that starved the numbers.
+        [NonSerialized] float vpDetailsTopY = 200f;
 
         void ViewpointsEnable()
         {
@@ -110,11 +113,15 @@ namespace UnityTools.SceneOptimization
         void DrawViewpointsTab()
         {
             var set = Viewpoints();
+            // One short line on screen; the full explanation opens under it from the ⓘ (3.4.0 fix):
+            // five visible lines ate the height the selected point's numbers need at 560×460.
             EditorGUILayout.BeginHorizontal();
             GUILayout.Space(8f);
-            GUILayout.Label(Strings.Get("ui.vp.intro"), wrapMini);
+            GUILayout.Label(Strings.Get("ui.vp.intro.short"), wrapMini);
+            InfoButton("vp.intro", Strings.Get("ui.tab.viewpoints"));
             GUILayout.Space(8f);
             EditorGUILayout.EndHorizontal();
+            InfoText("vp.intro", "ui.vp.intro");
             DrawViewpointsToolbar(set);
             DrawViewpointsControls(set);
             DrawTourBar();
@@ -146,20 +153,28 @@ namespace UnityTools.SceneOptimization
             // in the pinned area under it — scrolling the table never moves the details away.
             DrawViewpointsSummary(set);
             DrawViewpointsSelectionBar(set);
-            float tableH = Mathf.Clamp(position.height * 0.18f, 64f, 140f);
+            if (Event.current.type == EventType.Repaint)
+                vpDetailsTopY = GUILayoutUtility.GetLastRect().yMax + 4f;
+            float areaH = Mathf.Max(0f, position.height - RunBarActualHeight);
+            float tableH = Mathf.Clamp(position.height * 0.10f, 46f, 120f);
             vpTableScroll = EditorGUILayout.BeginScrollView(vpTableScroll, GUILayout.Height(tableH));
             DrawViewpointsTable(set);
             EditorGUILayout.EndScrollView();
-            // The details area expands to the rest of the tab area (3.4.0): pinned under the
+            // The details area gets the exact remaining height (3.4.0 fix): pinned under the
             // table, scrolling independently; the footer stays after it in the flow.
-            vpDetailsScroll = EditorGUILayout.BeginScrollView(vpDetailsScroll, GUILayout.ExpandHeight(true));
+            float detailsH = Mathf.Max(70f, areaH - vpDetailsTopY - tableH - 20f);
+            vpDetailsScroll = EditorGUILayout.BeginScrollView(vpDetailsScroll, GUILayout.Height(detailsH));
             DrawViewpointDetails(set);
             DrawCulprits(set);
+            // The long footer explanation opens here, inside the details scroll (3.4.0 fix), so
+            // the pinned one-line footer below never eats the height of the direction numbers.
+            InfoText("vp.footer", "ui.vp.footer");
             GUILayout.Space(8f);
             EditorGUILayout.EndScrollView();
             EditorGUILayout.BeginHorizontal();
             GUILayout.Space(8f);
-            GUILayout.Label(Strings.Get("ui.vp.footer"), wrapMini);
+            GUILayout.Label(Strings.Get("ui.vp.footer.short"), wrapMini);
+            InfoButton("vp.footer", Strings.Get("ui.tab.viewpoints"));
             GUILayout.Space(8f);
             EditorGUILayout.EndHorizontal();
         }
@@ -248,9 +263,12 @@ namespace UnityTools.SceneOptimization
             GUILayout.Label(Strings.Get("ui.vp.mode"), EditorStyles.miniLabel, GUILayout.ExpandWidth(false));
             var modes = new[] { Strings.Get("ui.vp.mode.both"), Strings.Get("ui.vp.mode.own"), Strings.Get("ui.vp.mode.around") };
             int shown = vpRunMode < 0 ? 0 : vpRunMode + 1;
-            string[] options = new[] { Strings.Get("ui.vp.mode.both") + " (" + Strings.Get("ui.vp.mode") + ")" }.Concat(modes).ToArray();
+            // Short closed-field name with the full name in the tooltip (3.4.0 fix): the RU
+            // «Своё + 360° (Направления)» was clipped by the 150 px field on the after frames.
+            var options = new[] { new GUIContent(modes[0], modes[0] + " (" + Strings.Get("ui.vp.mode") + ")") }
+                .Concat(modes.Skip(1).Select(m => new GUIContent(m))).ToArray();
             // options[0] is the per-viewpoint choice; 1..3 are the run-wide overrides in enum order.
-            int picked = EditorGUILayout.Popup(shown, options, GUILayout.Width(150f));
+            int picked = EditorGUILayout.Popup(shown, options, GUILayout.Width(position.width < 640f ? 168f : 200f));
             vpRunMode = picked == 0 ? -1 : picked - 1;
             GUILayout.Space(10f);
             GUILayout.Label(Strings.Get("ui.vp.camera"), EditorStyles.miniLabel, GUILayout.ExpandWidth(false));
@@ -258,7 +276,7 @@ namespace UnityTools.SceneOptimization
             foreach (var camera in ViewpointPlacer.AllActive<Camera>()) if (!names.Contains(camera.name)) names.Add(camera.name);
             int camIndex = Math.Max(0, names.IndexOf(set.estimateCameraName ?? ""));
             var camLabels = names.Select(n => n.Length == 0 ? Strings.Get("ui.vp.camera.auto") : n).ToArray();
-            int camPicked = EditorGUILayout.Popup(camIndex, camLabels, GUILayout.Width(150f));
+            int camPicked = EditorGUILayout.Popup(camIndex, camLabels, GUILayout.Width(position.width < 640f ? 130f : 170f));
             if (camPicked != camIndex)
             {
                 Undo.RecordObject(set, "Estimate Camera");
@@ -366,7 +384,27 @@ namespace UnityTools.SceneOptimization
             if (set.partialAt.Length > 0 && set.partialIds.Count > 0)
                 parts.Add(Strings.Format("ui.vp.partial", set.partialIds.Count, set.points.Count));
             if (set.HasEstimate && set.estimateFallback) parts.Add(Strings.Get("ui.vp.camera.fallback"));
-            DrawSummaryRow(summary, string.Join("  ·  ", parts.ToArray()));
+            // The long parts line opens from the ⓘ (3.4.0 fix round): at 560 px it wrapped to
+            // two lines and, with the intro, starved the selected point's direction numbers.
+            // A fallback-camera warning stays visible — it is not an explanation, it is a caveat.
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Space(8f);
+            var summaryStyle = new GUIStyle(EditorStyles.boldLabel) { wordWrap = true };
+            GUILayout.Label(summary, summaryStyle);
+            InfoButton("vp.summary", Strings.Get("ui.tab.viewpoints"));
+            GUILayout.Space(8f);
+            EditorGUILayout.EndHorizontal();
+            if (set.HasEstimate && set.estimateFallback)
+            {
+                EditorGUILayout.BeginHorizontal();
+                GUILayout.Space(8f);
+                var fb = new GUIStyle(wrapMini);
+                fb.normal.textColor = TextWarning;
+                GUILayout.Label(Strings.Get("ui.vp.camera.fallback"), fb);
+                GUILayout.Space(8f);
+                EditorGUILayout.EndHorizontal();
+            }
+            InfoLabel("vp.summary", string.Join("  ·  ", parts.Where(p => p != Strings.Get("ui.vp.camera.fallback")).ToArray()));
         }
 
         void DrawViewpointsSelectionBar(ViewpointSet set)

@@ -38,6 +38,8 @@ namespace UnityTools.SceneOptimization
             Add("ui.fix.groupAssets.tip", "Asset changes: written to files and applied across the whole project; Undo does not roll them back.", "Изменения ассетов: пишутся в файлы и применяются во всём проекте; Undo их не откатывает.");
             Add("ui.auto.conflictShort", "overlap", "пересечение");
             Add("ui.auto.prepShort", "prep only", "только подготовка");
+            Add("ui.vp.intro.short", "What the player sees from each viewpoint — an upper estimate in Edit Mode; nothing is changed.", "Что видно из каждой точки — оценка сверху в Edit Mode; сцена не меняется.");
+            Add("ui.vp.footer.short", "Click a point or a direction to look there; click a heavy row to select its copies.", "Клик по точке или направлению — посмотреть туда; клик по строке тяжёлого — выделить копии.");
         }
     }
 }

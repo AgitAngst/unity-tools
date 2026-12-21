@@ -91,10 +91,10 @@ namespace UnityTools.SceneOptimization
             if (hidden <= 0 && hiddenSafe <= 0) return;
             EditorGUILayout.BeginHorizontal();
             GUILayout.Space(8f);
-            EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
+            EditorGUILayout.BeginHorizontal(hiddenBanner);
             if (warnIcon != null) GUILayout.Label(warnIcon, GUILayout.Width(18f), GUILayout.Height(18f));
             GUILayout.Label(Strings.Format("ui.problems.hidden", hidden), wrapMini, GUILayout.ExpandWidth(true));
-            if (GUILayout.Button(Strings.Get("ui.problems.showHidden"), EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
+            if (GUILayout.Button(Strings.Get("ui.problems.showHidden"), EditorStyles.miniButton, GUILayout.ExpandWidth(false), GUILayout.Height(18f)))
             {
                 for (int i = 0; i < show.Length; i++) show[i] = true;
                 search = "";
@@ -126,14 +126,13 @@ namespace UnityTools.SceneOptimization
                 text = Strings.Get("ui.verdict.clean");
                 color = OkColor;
             }
-            var rect = Padded(GUILayoutUtility.GetRect(0f, 34f, GUILayout.ExpandWidth(true)));
+            var rect = Padded(GUILayoutUtility.GetRect(0f, 22f, GUILayout.ExpandWidth(true)));
             if (Event.current.type == EventType.Repaint)
             {
                 EditorGUI.DrawRect(rect, Tint(color, 0.14f));
                 EditorGUI.DrawRect(new Rect(rect.x, rect.y, 4f, rect.height), color);
             }
             GUI.Label(new Rect(rect.x + 12f, rect.y, rect.width - 16f, rect.height), text, verdictStyle);
-            GUILayout.Space(6f);
         }
 
         // The folded header: the worst frame budget in words and the total gain, two short lines
@@ -185,9 +184,22 @@ namespace UnityTools.SceneOptimization
             EditorGUILayout.EndHorizontal();
         }
 
+        internal static string CardControlName(Severity severity)
+        {
+            return "card." + severity;
+        }
+
+        // Enter/Return on the focused card toggles it (GUI.Toggle guarantees only Space by
+        // keyboard); a pure predicate so the test step can drive it without a GUI pass.
+        internal static bool CardEnterPressed(string focusedName, Event e)
+        {
+            return focusedName != null && focusedName.StartsWith("card.") && e != null &&
+                   e.type == EventType.KeyDown && (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter);
+        }
+
         void DrawSeverityCards()
         {
-            var row = Padded(GUILayoutUtility.GetRect(0f, 46f, GUILayout.ExpandWidth(true)));
+            var row = Padded(GUILayoutUtility.GetRect(0f, 36f, GUILayout.ExpandWidth(true)));
             float width = (row.width - 8f) / 3f;
             for (int i = 0; i < Severities.Length; i++)
             {
@@ -202,22 +214,39 @@ namespace UnityTools.SceneOptimization
                 var caption = Strings.SeverityName(severity) + (show[i] ? "" : "  ·  " + Strings.Get("ui.card.hidden"));
                 // A real toggle button (3.4.0): keyboard focus with Enter/Space instead of a
                 // hand-caught MouseDown on the rect. The empty style draws nothing — the tint
-                // above is the pressed look, the labels below are drawn over the button.
+                // above is the pressed look, the labels below are drawn over the button. The
+                // control carries a stable name, a visible focus outline, and Enter toggles it
+                // explicitly (GUI.Toggle itself only guarantees Space by keyboard).
                 var tip = Strings.Get(show[i] ? "ui.card.hide.tip" : "ui.card.show.tip") + "\n" + caption;
+                string cardName = CardControlName(severity);
+                GUI.SetNextControlName(cardName);
                 bool now = GUI.Toggle(rect, show[i], new GUIContent("", tip), GUIStyle.none);
                 if (now != show[i])
                 {
                     show[i] = now;
                     EditorPrefs.SetBool(ShowPref + severity, now);
                 }
-                GUI.DrawTexture(new Rect(rect.x + 10f, rect.y + 14f, 18f, 18f), IconOf(severity));
-                GUI.Label(new Rect(rect.x + 34f, rect.y + 3f, rect.width - 38f, 24f), result.Count(severity).ToString(CultureInfo.InvariantCulture), bigNumber);
+                if (Event.current.type == EventType.Repaint && GUI.GetNameOfFocusedControl() == cardName)
+                {
+                    var focus = new Color(0.35f, 0.6f, 0.9f, 1f);
+                    EditorGUI.DrawRect(new Rect(rect.x, rect.y, rect.width, 2f), focus);
+                    EditorGUI.DrawRect(new Rect(rect.x, rect.yMax - 2f, rect.width, 2f), focus);
+                    EditorGUI.DrawRect(new Rect(rect.x, rect.y, 2f, rect.height), focus);
+                    EditorGUI.DrawRect(new Rect(rect.xMax - 2f, rect.y, 2f, rect.height), focus);
+                }
+                if (CardEnterPressed(GUI.GetNameOfFocusedControl(), Event.current) && GUI.GetNameOfFocusedControl() == cardName)
+                {
+                    show[i] = !show[i];
+                    EditorPrefs.SetBool(ShowPref + severity, show[i]);
+                    Event.current.Use();
+                }
+                GUI.DrawTexture(new Rect(rect.x + 10f, rect.y + 9f, 18f, 18f), IconOf(severity));
+                GUI.Label(new Rect(rect.x + 34f, rect.y, rect.width - 38f, 19f), result.Count(severity).ToString(CultureInfo.InvariantCulture), bigNumber);
                 // At the minimum width the caption gives way to an ellipsis; the full caption
                 // (with the hidden state) is always in the tooltip above, never cut silently.
-                GUI.Label(new Rect(rect.x + 34f, rect.y + 25f, rect.width - 38f, 16f), Fit(caption, EditorStyles.miniLabel, rect.width - 38f), EditorStyles.miniLabel);
+                GUI.Label(new Rect(rect.x + 34f, rect.y + 20f, rect.width - 38f, 14f), Fit(caption, EditorStyles.miniLabel, rect.width - 38f), EditorStyles.miniLabel);
                 EditorGUIUtility.AddCursorRect(rect, MouseCursor.Link);
             }
-            GUILayout.Space(6f);
         }
 
         void DrawContext()
@@ -248,10 +277,11 @@ namespace UnityTools.SceneOptimization
 
         void DrawListToolbar()
         {
-            GUILayout.Space(4f);
+            GUILayout.Space(2f);
             EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
             GUILayout.Label(new GUIContent(Strings.Get("ui.search"), Strings.Get("ui.search.tip")), GUILayout.ExpandWidth(false));
-            search = GUILayout.TextField(search ?? "", searchField, GUILayout.MinWidth(140f));
+            GUI.SetNextControlName("problems.search");
+            search = GUILayout.TextField(search ?? "", searchField, GUILayout.MinWidth(140f), GUILayout.Height(20f));
             if (GUILayout.Button(GUIContent.none, searchCancel))
             {
                 search = "";
@@ -260,11 +290,11 @@ namespace UnityTools.SceneOptimization
             InfoButton("problems.filters", Strings.Get("ui.search"));
             GUILayout.Space(8f);
             byCategory = GUILayout.Toggle(byCategory, new GUIContent(Strings.Get("ui.byCategory"), Strings.Get("ui.byCategory.tip")),
-                EditorStyles.toolbarButton, GUILayout.ExpandWidth(false));
+                EditorStyles.toolbarButton, GUILayout.ExpandWidth(false), GUILayout.Height(20f));
             ByGain = GUILayout.Toggle(ByGain, new GUIContent(Strings.Get("ui.gain.sort"), Strings.Get("ui.gain.sort.tip")),
-                EditorStyles.toolbarButton, GUILayout.ExpandWidth(false));
+                EditorStyles.toolbarButton, GUILayout.ExpandWidth(false), GUILayout.Height(20f));
             CopiesTogether = GUILayout.Toggle(CopiesTogether, new GUIContent(Strings.Get("ui.copies"), Strings.Get("ui.copies.tip")),
-                EditorStyles.toolbarButton, GUILayout.ExpandWidth(false));
+                EditorStyles.toolbarButton, GUILayout.ExpandWidth(false), GUILayout.Height(20f));
             var button = EditorStyles.toolbarButton;
             float toggles = 252f + button.CalcSize(new GUIContent(Strings.Get("ui.byCategory"))).x + button.CalcSize(new GUIContent(Strings.Get("ui.gain.sort"))).x +
                             button.CalcSize(new GUIContent(Strings.Get("ui.copies"))).x;
@@ -273,15 +303,15 @@ namespace UnityTools.SceneOptimization
             // What does not fit goes on a second row: first the filter and "Select all", then also "Expand all" and "Collapse all".
             bool expandersBelow = toggles + expanders > position.width;
             if (expandersBelow) NextToolbarRow();
-            if (GUILayout.Button(Strings.Get("ui.expandAll"), EditorStyles.toolbarButton, GUILayout.ExpandWidth(false)))
+            if (GUILayout.Button(Strings.Get("ui.expandAll"), EditorStyles.toolbarButton, GUILayout.ExpandWidth(false), GUILayout.Height(20f)))
                 foreach (var g in groups) expanded[g.key] = true;
-            if (GUILayout.Button(Strings.Get("ui.collapseAll"), EditorStyles.toolbarButton, GUILayout.ExpandWidth(false)))
+            if (GUILayout.Button(Strings.Get("ui.collapseAll"), EditorStyles.toolbarButton, GUILayout.ExpandWidth(false), GUILayout.Height(20f)))
                 expanded.Clear();
             if (!expandersBelow && toggles + expanders + rest > position.width) NextToolbarRow();
             GUILayout.FlexibleSpace();
             showAccepted = GUILayout.Toggle(showAccepted, new GUIContent(Strings.Format("ui.acc.show", result != null ? result.AcceptedCount : 0), Strings.Get("ui.acc.show.tip")),
-                EditorStyles.toolbarButton, GUILayout.ExpandWidth(false));
-            if (GUILayout.Button(new GUIContent(Strings.Get("ui.sel.all"), Strings.Get("ui.sel.allProblems.tip")), EditorStyles.toolbarButton, GUILayout.ExpandWidth(false)))
+                EditorStyles.toolbarButton, GUILayout.ExpandWidth(false), GUILayout.Height(20f));
+            if (GUILayout.Button(new GUIContent(Strings.Get("ui.sel.all"), Strings.Get("ui.sel.allProblems.tip")), EditorStyles.toolbarButton, GUILayout.ExpandWidth(false), GUILayout.Height(20f)))
                 foreach (var g in groups)
                     if (IsShown(g))
                         foreach (var issue in Visible(g)) picked.Add(issue);

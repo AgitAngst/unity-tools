@@ -248,6 +248,7 @@ namespace UnityTools.SceneOptimization
             var options = VRBudgets.Gpus.Select(g => Strings.Format("ui.gpu.item", g.name, g.memoryGB)).ToArray();
             int index = System.Array.FindIndex(VRBudgets.Gpus, g => g.id == budgets.targetGpu);
             float width = Mathf.Min(220f, rect.width - col);
+            GUI.SetNextControlName("budget.gpu");
             int chosen = EditorGUI.Popup(new Rect(rect.x + col, rect.y, width, rect.height), index, options);
             if (chosen != index && chosen >= 0) budgets.ApplyGpu(VRBudgets.Gpus[chosen].id);
             if (budgets.IsCustom)
@@ -272,6 +273,7 @@ namespace UnityTools.SceneOptimization
             InfoButton(new Rect(rect.x + col - 22f, rect.y + 1f, 18f, 18f), "budgets.headset", Strings.Get("ui.hs"));
             width = Mathf.Min(220f, rect.width - col);
             int index = System.Array.FindIndex(VRBudgets.Headsets, x => x.id == h.id);
+            GUI.SetNextControlName("budget.headset");
             int chosen = EditorGUI.Popup(new Rect(rect.x + col, rect.y, width, rect.height), index, VRBudgets.Headsets.Select(x => x.name).ToArray());
             if (chosen != index && chosen >= 0)
             {
@@ -289,6 +291,7 @@ namespace UnityTools.SceneOptimization
             InfoButton(new Rect(rect.x + col - 22f, rect.y + 1f, 18f, 18f), "budgets.rate", Strings.Get("ui.hs.rate"));
             int rateIndex = System.Array.IndexOf(h.rates, budgets.refreshRate);
             EditorGUI.BeginDisabledGroup(h.rates.Length < 2);
+            GUI.SetNextControlName("budget.rate");
             int rate = EditorGUI.Popup(new Rect(rect.x + col, rect.y, width, rect.height), rateIndex,
                 h.rates.Select(r => Strings.Format("ui.hs.hz", r)).ToArray());
             EditorGUI.EndDisabledGroup();
@@ -298,6 +301,7 @@ namespace UnityTools.SceneOptimization
             rect = EditorGUILayout.GetControlRect();
             EditorGUI.LabelField(new Rect(rect.x, rect.y, col - 22f, rect.height), new GUIContent(Strings.Get("ui.hs.scale"), Strings.Get("ui.hs.scale.tip")));
             InfoButton(new Rect(rect.x + col - 22f, rect.y + 1f, 18f, 18f), "budgets.scale", Strings.Get("ui.hs.scale"));
+            GUI.SetNextControlName("budget.scale");
             int scale = EditorGUI.DelayedIntField(new Rect(rect.x + col, rect.y, 70f, rect.height), budgets.renderScale);
             if (scale != budgets.renderScale) budgets.ApplyHeadset(h.id, budgets.refreshRate, scale);
             InfoText("budgets.scale", "ui.hs.scale.tip");
@@ -383,14 +387,21 @@ namespace UnityTools.SceneOptimization
             EditorGUILayout.EndHorizontal();
         }
 
+        // Delayed fields (3.4.0 fix): the value commits on Enter/focus-out, so intermediate
+        // typing is never clamped mid-edit (critical >= warning applies to the committed
+        // value). Clicking Save first loses the field focus, which commits the value in the
+        // same pass — Save then writes the new number. Names keep focus stable across the
+        // conditional labels and ⓘ blocks around these rows.
         void IntPair(string key, ref int warning, ref int critical)
         {
             var rect = EditorGUILayout.GetControlRect();
             float col = BudgetColumn(rect.width);
             float column = (rect.width - col) / 2f;
             EditorGUI.LabelField(new Rect(rect.x, rect.y, col, rect.height), Strings.Get(key));
-            warning = Mathf.Max(0, EditorGUI.IntField(new Rect(rect.x + col, rect.y, column - 4f, rect.height), warning));
-            critical = Mathf.Max(warning, EditorGUI.IntField(new Rect(rect.x + col + column, rect.y, column - 4f, rect.height), critical));
+            GUI.SetNextControlName("budget." + key + ".warn");
+            warning = Mathf.Max(0, EditorGUI.DelayedIntField(new Rect(rect.x + col, rect.y, column - 4f, rect.height), warning));
+            GUI.SetNextControlName("budget." + key + ".crit");
+            critical = Mathf.Max(warning, EditorGUI.DelayedIntField(new Rect(rect.x + col + column, rect.y, column - 4f, rect.height), critical));
         }
 
         void FloatPair(string key, ref float warning, ref float critical)
@@ -399,8 +410,10 @@ namespace UnityTools.SceneOptimization
             float col = BudgetColumn(rect.width);
             float column = (rect.width - col) / 2f;
             EditorGUI.LabelField(new Rect(rect.x, rect.y, col, rect.height), Strings.Get(key));
-            warning = Mathf.Max(0f, EditorGUI.FloatField(new Rect(rect.x + col, rect.y, column - 4f, rect.height), warning));
-            critical = Mathf.Max(warning, EditorGUI.FloatField(new Rect(rect.x + col + column, rect.y, column - 4f, rect.height), critical));
+            GUI.SetNextControlName("budget." + key + ".warn");
+            warning = Mathf.Max(0f, EditorGUI.DelayedFloatField(new Rect(rect.x + col, rect.y, column - 4f, rect.height), warning));
+            GUI.SetNextControlName("budget." + key + ".crit");
+            critical = Mathf.Max(warning, EditorGUI.DelayedFloatField(new Rect(rect.x + col + column, rect.y, column - 4f, rect.height), critical));
         }
 
         void IntSingle(string key, ref int value)
@@ -409,7 +422,8 @@ namespace UnityTools.SceneOptimization
             float col = BudgetColumn(rect.width);
             float column = (rect.width - col) / 2f;
             EditorGUI.LabelField(new Rect(rect.x, rect.y, col, rect.height), Strings.Get(key));
-            value = Mathf.Max(0, EditorGUI.IntField(new Rect(rect.x + col, rect.y, column - 4f, rect.height), value));
+            GUI.SetNextControlName("budget." + key + ".warn");
+            value = Mathf.Max(0, EditorGUI.DelayedIntField(new Rect(rect.x + col, rect.y, column - 4f, rect.height), value));
         }
     }
 }
