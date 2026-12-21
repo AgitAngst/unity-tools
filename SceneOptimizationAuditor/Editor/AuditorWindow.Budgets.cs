@@ -103,6 +103,24 @@ namespace UnityTools.SceneOptimization
 
         void DrawBudgetsTab()
         {
+            // Corrections named on load and the unsaved mark (3.3.0); edits are kept in the window
+            // state so a script reload brings them back still marked unsaved.
+            if (budgets.loadCorrections != null && budgets.loadCorrections.Count > 0)
+            {
+                GUILayout.Label(Strings.Format("ui.budgets.corrected", string.Join(", ", budgets.loadCorrections.ToArray())), wrapMini);
+                budgets.loadCorrections.Clear();
+            }
+            bool unsavedNow = budgetsSavedJson.Length > 0 && JsonUtility.ToJson(budgets, true) != budgetsSavedJson;
+            budgets.editsUnsaved = unsavedNow;
+            budgetsKeptUnsaved = unsavedNow;
+            if (unsavedNow)
+            {
+                budgetsKeptJson = JsonUtility.ToJson(budgets, true);
+                EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
+                GUILayout.Label(Strings.Get("ui.budgets.unsaved"), EditorStyles.boldLabel, GUILayout.ExpandWidth(false));
+                GUILayout.Label(Strings.Get("ui.budgets.unsaved.note"), wrapMini);
+                EditorGUILayout.EndHorizontal();
+            }
             if (result != null)
             {
                 SectionTitle(Strings.Get("ui.budgetOverview"));
@@ -140,7 +158,21 @@ namespace UnityTools.SceneOptimization
             GUILayout.FlexibleSpace();
             if (GUILayout.Button(new GUIContent(Strings.Get("ui.budgets.reset"), Strings.Get("ui.budgets.reset.tip")), GUILayout.Width(130f)))
                 budgets = VRBudgets.DefaultsFor(budgets.targetGpu, budgets.targetHeadset, budgets.refreshRate, budgets.renderScale);
-            if (GUILayout.Button(Strings.Get("ui.budgets.save"), GUILayout.Width(130f))) budgets.Save();
+            if (GUILayout.Button(Strings.Get("ui.budgets.save"), GUILayout.Width(130f)))
+            {
+                try
+                {
+                    budgets.Save();
+                    budgetsSavedJson = JsonUtility.ToJson(budgets, true);
+                    budgetsKeptJson = budgetsSavedJson;
+                    budgetsKeptUnsaved = false;
+                }
+                catch (System.Exception e)
+                {
+                    Debug.LogError("[SceneAudit] Could not save budgets: " + e.Message);
+                    EditorUtility.DisplayDialog(Strings.Get("ui.budgets"), Strings.Format("ui.budgets.saveError", e.Message), Strings.Get("ui.fix.ok"));
+                }
+            }
             EditorGUILayout.EndHorizontal();
             GUILayout.Label(Strings.Get("ui.budgets.rerun"), wrapMini);
             EditorGUILayout.EndVertical();

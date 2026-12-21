@@ -20,6 +20,8 @@ namespace UnityTools.SceneOptimization
 
         AutoOptimizeSession session;
         VRBudgets budgets;
+        readonly Dictionary<string, bool> collapsedGroups = new Dictionary<string, bool>();
+        readonly HashSet<string> prepExpanded = new HashSet<string>();
         Action onDone;
         Vector2 scroll;
         bool lightingConfirmed;
@@ -43,7 +45,7 @@ namespace UnityTools.SceneOptimization
 
         void OnGUI()
         {
-            if (session == null) { Close(); return; }
+            if (session == null) { EditorPrefs.SetInt("UnityTools.SceneAudit.ReloadClosedWindow", 1); Close(); return; }
             if (wrapLabel == null)
             {
                 wrapLabel = new GUIStyle(EditorStyles.label) { wordWrap = true };
@@ -55,6 +57,7 @@ namespace UnityTools.SceneOptimization
             }
 
             EditorGUILayout.LabelField(Strings.Get("ui.auto.intro"), wrapLabel);
+            EditorGUILayout.LabelField(Strings.Get("ui.auto.savePointsNote"), wrapMini);
 
             // Balance profile: candidate thresholds only, saved budgets stay untouched.
             EditorGUILayout.BeginHorizontal();
@@ -94,21 +97,45 @@ namespace UnityTools.SceneOptimization
                 var inGroup = session.ops.Where(o => o.kind == kind).ToList();
                 if (inGroup.Count == 0) continue;
                 EditorGUILayout.Space();
-                EditorGUILayout.LabelField(Strings.Get("ui.auto.kind." + kind), EditorStyles.boldLabel);
+                string groupKey = "kind." + kind;
+                bool openGroup;
+                if (!collapsedGroups.TryGetValue(groupKey, out openGroup)) openGroup = true;
+                EditorGUILayout.BeginHorizontal();
+                bool nowOpen = EditorGUILayout.Foldout(openGroup, Strings.Get("ui.auto.kind." + kind), true, EditorStyles.boldLabel);
+                if (nowOpen != openGroup) { collapsedGroups[groupKey] = nowOpen; openGroup = nowOpen; }
+                GUILayout.FlexibleSpace();
+                if (GUILayout.Button(Strings.Get("ui.auto.group.toggleAll"), EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
+                {
+                    foreach (var op in inGroup) op.selected = true;
+                    Repaint();
+                }
+                if (GUILayout.Button(Strings.Get("ui.auto.group.toggleNone"), EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
+                {
+                    foreach (var op in inGroup) op.selected = false;
+                    Repaint();
+                }
+                EditorGUILayout.EndHorizontal();
+                if (!openGroup) continue;
                 if (lighting)
                 {
                     EditorGUILayout.LabelField(Strings.Get("ui.auto.lightingNote"), wrapMini);
                     lightingConfirmed = EditorGUILayout.ToggleLeft(Strings.Get("ui.auto.lightingConfirm"), lightingConfirmed);
+                    int lightingSelected = inGroup.Count(o => o.selected);
+                    GUILayout.Label(Strings.Format("ui.auto.lightingSelected", lightingSelected), wrapMini);
                 }
-                foreach (var op in inGroup) DrawOp(op, lighting);
+                var prep = inGroup.Where(o => o.prepOnly).ToList();
+                foreach (var op in inGroup.Where(o => !o.prepOnly)) DrawOp(op, lighting);
+                if (prep.Count > 0) DrawPrepGroup(kind, prep, lighting);
             }
             DrawSkips();
             EditorGUILayout.EndScrollView();
 
             var chosen = session.ops.Where(o => o.selected && (!o.Lighting || lightingConfirmed)).ToList();
             var total = AutoOptimizer.Total(chosen);
+            // The total gets its own row (3.3.0): at the minimum window size it cannot be clipped by the buttons.
+            GUILayout.Label(Strings.Format("ui.auto.total", GainText(total.mb, total.drawCalls, total.tris, total.approx)), wrapLabel);
             EditorGUILayout.BeginHorizontal();
-            GUILayout.Label(Strings.Format("ui.auto.total", GainText(total.mb, total.drawCalls, total.tris, total.approx)), wrapMini, GUILayout.ExpandWidth(true));
+            GUILayout.FlexibleSpace();
             if (GUILayout.Button(Strings.Get("ui.auto.cancel"), GUILayout.Width(110f))) Close();
             EditorGUI.BeginDisabledGroup(chosen.Count == 0);
             if (GUILayout.Button(Strings.Format("ui.auto.apply", chosen.Count), GUILayout.Width(170f)))
@@ -251,16 +278,41 @@ namespace UnityTools.SceneOptimization
             EditorGUILayout.EndHorizontal();
         }
 
+        // Preparation-only operations as one aggregated row (3.3.0): its checkbox toggles them all,
+        // the details expand into the per-object rows.
+        void DrawPrepGroup(AutoOpKind kind, List<AutoOp> prep, bool lighting)
+        {
+            bool all = prep.All(o => o.selected);
+            bool any = prep.Any(o => o.selected);
+            EditorGUILayout.BeginHorizontal();
+            EditorGUI.showMixedValue = !all && any;
+            bool on = EditorGUILayout.Toggle(all, GUILayout.Width(18f));
+            EditorGUI.showMixedValue = false;
+            if (on != all)
+            {
+                foreach (var op in prep) op.selected = on;
+                Repaint();
+            }
+            GUILayout.Label(Strings.Format("ui.auto.prepGroup", prep.Count), wrapLabel, GUILayout.ExpandWidth(true));
+            string key = "prep." + kind;
+            bool expanded = prepExpanded.Contains(key);
+            if (GUILayout.Button(Strings.Get(expanded ? "ui.auto.prepHide" : "ui.auto.prepShow"), EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
+            {
+                if (expanded) prepExpanded.Remove(key); else prepExpanded.Add(key);
+                Repaint();
+            }
+            EditorGUILayout.EndHorizontal();
+            if (expanded) foreach (var op in prep) DrawOp(op, lighting);
+        }
+
         void DrawSkips()
         {
-            var shown = session.skips.Take(20).ToList();
-            if (shown.Count == 0) return;
+            if (session.skips.Count == 0) return;
             EditorGUILayout.Space();
-            EditorGUILayout.LabelField(Strings.Get("ui.auto.skipped"), EditorStyles.boldLabel);
-            foreach (var skip in shown)
+            EditorGUILayout.LabelField(Strings.Get("ui.auto.skipped") + " (" + session.skips.Count + ")", EditorStyles.boldLabel);
+            // Every skip is listed (3.3.0); the window scrolls, so nothing is hidden behind a count.
+            foreach (var skip in session.skips)
                 EditorGUILayout.LabelField(skip.target + " — " + Strings.Get(skip.reasonKey), wrapMini);
-            if (session.skips.Count > shown.Count)
-                EditorGUILayout.LabelField("… +" + (session.skips.Count - shown.Count), wrapMini);
         }
 
         static string GainText(AutoOp op)

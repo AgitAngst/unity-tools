@@ -21,20 +21,39 @@ namespace UnityTools.SceneOptimization
         {
             session.failed = false;
             session.failError = "";
+            session.failKey = "";
+            session.failArg = "";
             if (EditorApplication.isPlayingOrWillChangePlaymode)
             {
                 session.failError = "Play Mode: optimization applies in Edit Mode only.";
+                session.failKey = "ui.auto.fail.play";
                 return false;
             }
             if (AutoOptimizer.IsStale(session))
             {
                 session.failError = "Stale plan: the saved scenes, budgets or viewpoints changed since the analysis.";
+                session.failKey = "ui.auto.fail.stale";
+                session.failKey = "ui.auto.fail.stale";
                 return false;
             }
-            string refusal = AutoOptimizer.RefusalKey(LoadedScenes());
-            if (refusal.Length > 0)
+            // Only the session's own scenes block (3.3.0): an unrelated dirty scene never refuses.
+            string dirtyName = AutoOptimizer.DirtyAffectedSceneName(session.originalScenes);
+            if (dirtyName.Length > 0)
             {
-                session.failError = "Unsaved or untitled scene: save every scene before applying.";
+                session.failError = "Unsaved changes in an affected scene: " + dirtyName;
+                session.failKey = "ui.auto.fail.dirtyScene";
+                session.failArg = dirtyName;
+                return false;
+            }
+            if (ops == null || ops.Count == 0) return false;
+            // The analysed viewpoints are saved only now, by this explicit Apply (3.3.0 D1);
+            // before this line a stale plan has created no copy and written no points file.
+            if (!AutoOptimizer.SavePointsSnapshot(session))
+            {
+                session.failed = true;
+                session.failError = "Could not save the analysed viewpoints file.";
+                session.failKey = "ui.auto.fail.createCopy";
+                session.failArg = session.pointsFile;
                 return false;
             }
             if (ops == null || ops.Count == 0) return false;
@@ -42,6 +61,7 @@ namespace UnityTools.SceneOptimization
             if (ops.Any(o => o.Lighting) && !session.lightingConfirmed)
             {
                 session.failError = "Lighting changes require their own confirmation in the preview.";
+                session.failKey = "ui.auto.fail.lighting";
                 return false;
             }
 
@@ -60,6 +80,8 @@ namespace UnityTools.SceneOptimization
                 return false;
 
             session.copyFolder = folder;
+            session.failedFolder = "";
+            session.failKey = "";
             session.copyScenes = copyScenes;
             session.assetCopies.Clear();
             foreach (var pair in assetCopies) session.assetCopies[pair.Key] = pair.Value;
@@ -91,6 +113,7 @@ namespace UnityTools.SceneOptimization
         {
             if (!HasDirtyAffectedScene(session)) return false;
             session.failError = "Unsaved changes in an affected scene (original or copy): save or discard them before rolling back.";
+            session.failKey = "ui.auto.fail.rollbackDirty";
             Debug.LogError("[SceneAudit] " + session.failError);
             return true;
         }
@@ -102,6 +125,7 @@ namespace UnityTools.SceneOptimization
             if (AutoOptimizer.IsStale(session))
             {
                 session.failError = "Stale plan: the saved scenes, budgets or viewpoints changed since the analysis.";
+                session.failKey = "ui.auto.fail.stale";
                 return false;
             }
             var remaining = session.appliedIds
@@ -117,6 +141,7 @@ namespace UnityTools.SceneOptimization
             if (AutoOptimizer.IsStale(session))
             {
                 session.failError = "Stale plan: the saved scenes, budgets or viewpoints changed since the analysis.";
+                session.failKey = "ui.auto.fail.stale";
                 return false;
             }
             if (RefuseDirtyRollback(session)) return false;
@@ -136,6 +161,8 @@ namespace UnityTools.SceneOptimization
                 if (!DeleteCopyFolder(folder))
                 {
                     session.failError = "Could not delete the optimization copy " + folder + "; delete it manually under Assets/SceneAuditOptimized.";
+                    session.failKey = "ui.auto.fail.deleteCopy";
+                    session.failArg = folder;
                     Debug.LogError("[SceneAudit] " + session.failError);
                     return false;
                 }
@@ -253,6 +280,29 @@ namespace UnityTools.SceneOptimization
             return !Directory.Exists(folder);
         }
 
+        // Deletes exactly the failed copy folder, and only when it still carries our marker (3.3.0).
+        public static bool DeleteFailedFolder(AutoOptimizeSession session)
+        {
+            string folder = session != null ? session.failedFolder : "";
+            if (string.IsNullOrEmpty(folder)) return false;
+            if (!FolderIsOurs(folder, session))
+            {
+                session.failError = "Refusing to delete " + folder + ": it does not carry this session's marker.";
+                return false;
+            }
+            if (!DeleteCopyFolder(folder))
+            {
+                session.failError = "Could not delete the failed copy " + folder + "; delete it manually.";
+                session.failKey = "ui.auto.fail.deleteCopy";
+                session.failArg = folder;
+                return false;
+            }
+            session.failedFolder = "";
+            session.failed = false;
+            session.failKey = "";
+            return true;
+        }
+
         static bool Recreate(AutoOptimizeSession session, List<AutoOp> remaining)
         {
             if (remaining.Count == 0) return RollbackAll(session);
@@ -364,7 +414,10 @@ namespace UnityTools.SceneOptimization
             {
                 session.copyScenes = previousScenes;
                 session.failed = true;
+                session.failedFolder = folder;
                 session.failError = e.Message;
+                session.failKey = "ui.auto.fail.createCopy";
+                session.failArg = e.Message;
                 try { WriteMarker(folder, session, "failed", e.Message); } catch (Exception) { }
                 Debug.LogError("[SceneAudit] Optimization copy failed: " + e.Message + " The copy folder " + folder + " is marked failed; originals are untouched.");
                 return false;
@@ -944,12 +997,8 @@ namespace UnityTools.SceneOptimization
                 foreach (var r in list) groupSlots += SceneAuditor.SlotCount(r);
                 var first = list[0];
                 var parent = first.transform.parent;
-                var merged = new GameObject("Merged-" + Sanitize(first.sharedMaterials[0].name));
-                if (parent != null) merged.transform.parent = parent;
-                merged.transform.localPosition = Vector3.zero;
-                merged.transform.localRotation = Quaternion.identity;
-                merged.transform.localScale = Vector3.one;
-
+                // No merged object is created until at least two instances are really merged (3.3.0).
+                var inverseParent = parent != null ? parent.worldToLocalMatrix : Matrix4x4.identity;
                 var instances = new List<CombineInstance>();
                 var materials = new List<Material>();
                 foreach (var renderer in list)
@@ -962,11 +1011,16 @@ namespace UnityTools.SceneOptimization
                     instances.Add(new CombineInstance
                     {
                         mesh = mesh,
-                        transform = merged.transform.worldToLocalMatrix * renderer.transform.localToWorldMatrix
+                        transform = inverseParent * renderer.transform.localToWorldMatrix
                     });
                     foreach (var m in renderer.sharedMaterials) if (m != null && !materials.Contains(m)) materials.Add(m);
                 }
                 if (instances.Count < 2) continue;
+                var merged = new GameObject("Merged-" + Sanitize(first.sharedMaterials[0].name));
+                if (parent != null) merged.transform.parent = parent;
+                merged.transform.localPosition = Vector3.zero;
+                merged.transform.localRotation = Quaternion.identity;
+                merged.transform.localScale = Vector3.one;
                 var combined = new Mesh { name = "MergedMesh-" + op.id };
                 combined.CombineMeshes(instances.ToArray(), true, true);
                 string meshDir = folder + "/Meshes";

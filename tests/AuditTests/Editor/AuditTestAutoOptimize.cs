@@ -188,6 +188,9 @@ namespace AuditTestsEditor
             Check(bal.skips.Any(s => s.kind == AutoOpKind.MeshMerge && s.target == "MergePhys" && s.reasonKey == "ui.auto.skip.physics") &&
                   !merge.objectKeys.Any(k => k.EndsWith("|MergePhys")),
                 "physics object excluded from merge with a recorded reason");
+            Check(bal.skips.Any(s => s.kind == AutoOpKind.MeshMerge && s.target == "MergeChildLight" && s.reasonKey == "ui.auto.skip.mergeChildren") &&
+                  merge != null && !merge.objectKeys.Any(k => k.EndsWith("|MergeChildLight")),
+                "3.3.0 merge candidate with a child light is skipped with a reason, not destroyed");
 
             // Isolation of the queue maths: copy scenes never enter the build.
             Check(bal.originalScenes.All(p => !AutoOptimizer.IsCopyScene(p)), "queue built from originals only");
@@ -300,6 +303,9 @@ namespace AuditTestsEditor
             Check(merged != null && mergedTris == mergeTrisBefore, "merged mesh keeps the triangles (" + mergedTris + " vs " + mergeTrisBefore + ")");
             Check(mergeOp.realizedDrawCalls > 0, "merged draw calls realized: " + mergeOp.realizedDrawCalls);
             Check(GameObject.Find("MergePhys") != null, "physics object survives the merge in the copy");
+            var mergeChildCopy = GameObject.Find("MergeChildLight");
+            Check(mergeChildCopy != null && mergeChildCopy.transform.childCount == 1 && mergeChildCopy.transform.GetChild(0).name == "ChildLight",
+                "3.3.0 object with a child light survives the merge in the copy, light included");
             EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
             CheckHashes(hashes, "originals after merge");
             AutoOptimizeApply.RollbackAll(mergeSession);
@@ -626,6 +632,10 @@ namespace AuditTestsEditor
             for (int i = 0; i < 60; i++) MeshObject("Occ_" + i, cube, new Vector3(i * 3f, 1f, 40f), AuditTestAssets.Plain);
             for (int i = 0; i < 10; i++) MeshObject("Merge_" + i, cube, new Vector3(i * 1.5f, 1f, 60f), AuditTestAssets.Plain);
             Box("MergePhys", new Vector3(30f, 1f, 60f), Vector3.one, AuditTestAssets.Plain, true);
+            var mergeChild = MeshObject("MergeChildLight", cube, new Vector3(32f, 1f, 60f), AuditTestAssets.Plain);
+            var childLight = new GameObject("ChildLight");
+            childLight.transform.parent = mergeChild.transform;
+            childLight.AddComponent<Light>().type = LightType.Point;
             var autoProbe = new GameObject("AutoProbe").AddComponent<ReflectionProbe>();
             autoProbe.transform.position = new Vector3(20f, 3f, 20f);
             autoProbe.boxProjection = false;

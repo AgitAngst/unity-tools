@@ -69,18 +69,23 @@ namespace UnityTools.SceneOptimization
                 // Manual viewpoints (with their yaw/pitch and modes) survive ReplaceAuto untouched.
                 set.ReplaceAuto(placed, step);
                 ViewpointEstimator.Estimate(set, set.points, set.walls, null, budgets);
-                set.Save();
+                // 3.3.0: analysis writes nothing — no viewpoints file, no history point, no result
+                // replacement. The preview works from this in-memory snapshot; Apply saves it.
 
                 var r = SceneAuditor.RunFullAudit(budgets, true);
-                if (r == null) return;
+                if (r == null)
+                {
+                    ShowNotification(new GUIContent(Strings.Get("ui.cancelled.run")));
+                    return;
+                }
                 r.seconds = 0;
-                Show(r, false);
 
                 var profile = StoredAutoProfile;
                 var session = AutoOptimizer.Build(budgets, profile, loaded, set, AutoOptimizer.ProbeOcclusionBake());
                 session.hotspots.AddRange(AutoOptimizer.Hotspots(set, budgets));
                 session.pointsFile = set.filePath;
-                session.fingerprint = AutoOptimizer.SessionFingerprint(session);
+                session.pointsSnapshot = JsonUtility.ToJson(set, true);
+                session.fingerprint = AutoOptimizer.SnapshotFingerprint(session);
                 session.before = MaximaOf(r, set);
                 autoSession = session;
                 autoSelectedOp = session.ops.FirstOrDefault();
@@ -129,8 +134,12 @@ namespace UnityTools.SceneOptimization
             EditorGUILayout.BeginHorizontal();
             GUILayout.Space(8f);
             EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+            string panelPref = "UnityTools.SceneAudit.AutoPanel." + PlayerSettings.productGUID;
+            bool panelOpen = EditorPrefs.GetInt(panelPref, 1) != 0;
             EditorGUILayout.BeginHorizontal();
-            GUILayout.Label(Strings.Get("ui.auto.panel.title"), EditorStyles.boldLabel, GUILayout.ExpandWidth(false));
+            bool nowPanelOpen = EditorGUILayout.Foldout(panelOpen, Strings.Get("ui.auto.panel.title"), true, EditorStyles.boldLabel);
+            if (nowPanelOpen != panelOpen) EditorPrefs.SetInt(panelPref, nowPanelOpen ? 1 : 0);
+            panelOpen = nowPanelOpen;
             GUILayout.Label("· " + Strings.Get(AutoOptimizer.ProfileKey(session.profile)), EditorStyles.miniLabel);
             GUILayout.FlexibleSpace();
             var selected = session.Find(session.selectedOpId) ?? autoSelectedOp;
@@ -145,10 +154,36 @@ namespace UnityTools.SceneOptimization
                 Repaint();
             }
             EditorGUILayout.EndHorizontal();
+            if (!panelOpen)
+            {
+                EditorGUILayout.EndVertical();
+                GUILayout.Space(8f);
+                EditorGUILayout.EndHorizontal();
+                return;
+            }
 
             if (session.failed)
             {
-                GUILayout.Label(Strings.Format("ui.auto.panel.failed", session.failError), wrapMini);
+                string failedText = session.failKey.Length > 0
+                    ? Strings.Format(session.failKey, session.failArg)
+                    : session.failError;
+                GUILayout.Label(Strings.Format("ui.auto.panel.failed", failedText), wrapMini);
+            }
+            if (session.failedFolder.Length > 0)
+            {
+                EditorGUILayout.BeginHorizontal();
+                GUILayout.Label(Strings.Format("ui.auto.failedFolder", session.failedFolder), wrapMini, GUILayout.ExpandWidth(true));
+                if (GUILayout.Button(Strings.Get("ui.auto.deleteFailedFolder"), EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
+                {
+                    string folder = session.failedFolder;
+                    EditorApplication.delayCall += () =>
+                    {
+                        if (AutoOptimizeApply.DeleteFailedFolder(session))
+                            ShowNotification(new GUIContent(Strings.Format("ui.auto.fail.deleteCopy", folder)));
+                        Repaint();
+                    };
+                }
+                EditorGUILayout.EndHorizontal();
             }
             if (session.copyFolder.Length > 0)
                 GUILayout.Label(Strings.Format("ui.auto.panel.copy", session.copyFolder), wrapMini);
@@ -194,7 +229,9 @@ namespace UnityTools.SceneOptimization
                             if (AutoOptimizeApply.RollbackOne(session, rollbackId))
                                 ShowNotification(new GUIContent(Strings.Format("ui.auto.rollbackNote", 1)));
                             else if (session.failError.Length > 0)
-                                EditorUtility.DisplayDialog(Strings.Get("ui.auto.title"), session.failError, Strings.Get("ui.fix.ok"));
+                                EditorUtility.DisplayDialog(Strings.Get("ui.auto.title"),
+                                    session.failKey.Length > 0 ? Strings.Format(session.failKey, session.failArg) : session.failError,
+                                    Strings.Get("ui.fix.ok"));
                             Repaint();
                         };
                     }

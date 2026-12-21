@@ -175,6 +175,7 @@ namespace UnityTools.SceneOptimization
             // Identity of the collection: which scenes, which camera was asked for, and the estimate it
             // belongs to. CacheMatches compares all of it before the collection may be shared (fixes F1).
             public string sceneKey = "";
+            public string scenesStamp = "";
             public string requestedCamera = "";
             public string estimatedAtKey = "";
             public readonly List<InactiveItem> inactiveItems = new List<InactiveItem>();
@@ -199,6 +200,9 @@ namespace UnityTools.SceneOptimization
             if (lastCache == null || set == null || set.estimatedAt.Length == 0) return false;
             var page = set.estimateVersion ?? "";
             if (page.Length > 0 && !page.StartsWith(ToolVersion.Version + ".") && page != ToolVersion.Version) return false;
+            string stampNow = ViewpointSet.ScenesStamp(set.scenes != null && set.scenes.Length > 0 ? set.scenes : ViewpointSet.LoadedScenePaths());
+            if (lastCache.scenesStamp != stampNow) return false;
+            if (set.estimateScenesStamp.Length > 0 && lastCache.scenesStamp != set.estimateScenesStamp) return false;
             return lastCache.estimatedAtKey == set.estimatedAt &&
                    lastCache.sceneKey == ViewpointSet.SceneKey(ViewpointSet.LoadedScenePaths()) &&
                    lastCache.sceneKey == ViewpointSet.SceneKey(set.scenes.Length > 0 ? set.scenes : ViewpointSet.LoadedScenePaths()) &&
@@ -940,6 +944,7 @@ namespace UnityTools.SceneOptimization
             c.fov = FieldOfView;
             c.aspect = Aspect;
             c.sceneKey = ViewpointSet.SceneKey(ViewpointSet.LoadedScenePaths());
+            c.scenesStamp = ViewpointSet.ScenesStamp(ViewpointSet.LoadedScenePaths());
             c.requestedCamera = chosenCamera ?? "";
             if (vr != null)
             {

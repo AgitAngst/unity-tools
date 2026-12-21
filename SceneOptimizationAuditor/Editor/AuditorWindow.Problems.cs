@@ -21,11 +21,21 @@ namespace UnityTools.SceneOptimization
             }
             DrawVerdict();
             DrawSeverityCards();
-            DrawContext();
-            DrawScopeBudgets();
-            DrawGainTotal();
+            bool headerOpen = EditorPrefs.GetInt(ProblemsHeaderPref, 1) != 0;
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Space(8f);
+            bool nowOpen = EditorGUILayout.Foldout(headerOpen, Strings.Get("ui.problems.headerDetails"), true, boldFoldout);
+            if (nowOpen != headerOpen) EditorPrefs.SetInt(ProblemsHeaderPref, nowOpen ? 1 : 0);
+            EditorGUILayout.EndHorizontal();
+            if (nowOpen)
+            {
+                DrawContext();
+                DrawScopeBudgets();
+                DrawGainTotal();
+            }
             DrawAutoOptimizePanel();
             DrawListToolbar();
+            DrawHiddenBanner();
 
             listScroll = EditorGUILayout.BeginScrollView(listScroll);
             int drawn = 0;
@@ -52,6 +62,42 @@ namespace UnityTools.SceneOptimization
             if (drawn == 0) DrawNothing();
             GUILayout.Space(8f);
             EditorGUILayout.EndScrollView();
+        }
+
+        static string ProblemsHeaderPref
+        {
+            get { return "UnityTools.SceneAudit.ProblemsHeader." + PlayerSettings.productGUID; }
+        }
+
+        // Issues hidden by the severity cards or the search, named above the list (3.3.0):
+        // the verdict counts them, so the list must say they exist and offer to show them.
+        void DrawHiddenBanner()
+        {
+            int hiddenSafe = HiddenSafeCount();
+            int hiddenCards = groups.Where(g => !IsShown(g)).Sum(g => g.issues.Count(i => !i.accepted));
+            int hiddenSearch = 0;
+            if (!string.IsNullOrEmpty(search))
+            {
+                int visibleAll = groups.Where(IsShown).Sum(g => Visible(g).Count);
+                int shownAll = groups.Where(IsShown).Sum(g => g.issues.Count(i => !i.accepted));
+                hiddenSearch = Math.Max(0, shownAll - visibleAll);
+            }
+            int hidden = hiddenCards + hiddenSearch;
+            if (hidden <= 0 && hiddenSafe <= 0) return;
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Space(8f);
+            EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
+            if (warnIcon != null) GUILayout.Label(warnIcon, GUILayout.Width(18f), GUILayout.Height(18f));
+            GUILayout.Label(Strings.Format("ui.problems.hidden", hidden), wrapMini, GUILayout.ExpandWidth(true));
+            if (GUILayout.Button(Strings.Get("ui.problems.showHidden"), EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
+            {
+                for (int i = 0; i < show.Length; i++) show[i] = true;
+                search = "";
+                ListChanged();
+            }
+            EditorGUILayout.EndHorizontal();
+            GUILayout.Space(8f);
+            EditorGUILayout.EndHorizontal();
         }
 
         void DrawVerdict()
@@ -254,9 +300,13 @@ namespace UnityTools.SceneOptimization
             EditorGUI.BeginDisabledGroup(toRelease.Count == 0);
             if (GUILayout.Button(new GUIContent(Strings.Format("ui.acc.release", toRelease.Count), Strings.Get("ui.acc.release.tip")), GUILayout.ExpandWidth(false)))
             {
-                Accepted().Release(toRelease);
+                var list = Accepted();
+                var stillDisabled = toRelease.Count(i => list.disabledChecks.Contains(i.checkId));
+                list.Release(toRelease);
                 picked.Clear();
                 ListChanged();
+                if (stillDisabled > 0)
+                    ShowNotification(new GUIContent(Strings.Get("ui.fix.releaseDisabled")));
             }
             EditorGUI.EndDisabledGroup();
             if (GUILayout.Button(new GUIContent(Strings.Format("ui.acc.disable", checks.Count), Strings.Get("ui.acc.disable.tip")), GUILayout.ExpandWidth(false)))
@@ -349,20 +399,32 @@ namespace UnityTools.SceneOptimization
                 if (GUI.Button(button, label, EditorStyles.miniButton)) OpenSettings(settings);
                 right = button.x - 4f;
             }
+            // On a narrow row the category and gain give way to the title (3.3.0): they move into
+            // the title tooltip below instead of clipping the group's name.
+            bool tight = right - rect.x < 340f;
+            string tightNote = "";
             if (!byCategory)
             {
                 var name = Strings.CategoryName(g.category);
-                var width = EditorStyles.miniLabel.CalcSize(new GUIContent(name)).x + 6f;
-                GUI.Label(new Rect(right - width, rect.y + 5f, width, 16f), name, chip);
-                right -= width + 4f;
+                if (tight) tightNote = name;
+                else
+                {
+                    var width = EditorStyles.miniLabel.CalcSize(new GUIContent(name)).x + 6f;
+                    GUI.Label(new Rect(right - width, rect.y + 5f, width, 16f), name, chip);
+                    right -= width + 4f;
+                }
             }
             var gain = FixGain.Sum(visible);
             if (gain.Any)
             {
                 var text = GainText(gain.mb, gain.drawCalls, gain.tris, gain.approx, false);
-                var width = gainHead.CalcSize(new GUIContent(text)).x + 6f;
-                GUI.Label(new Rect(right - width, rect.y + 5f, width, 16f), new GUIContent(text, Strings.Get("ui.gain.group.tip")), gainHead);
-                right -= width + 4f;
+                if (tight) tightNote = (tightNote.Length > 0 ? tightNote + " · " : "") + text;
+                else
+                {
+                    var width = gainHead.CalcSize(new GUIContent(text)).x + 6f;
+                    GUI.Label(new Rect(right - width, rect.y + 5f, width, 16f), new GUIContent(text, Strings.Get("ui.gain.group.tip")), gainHead);
+                    right -= width + 4f;
+                }
             }
 
             var head = new Rect(rect.x + 8f, rect.y, right - rect.x - 8f, rect.height);
@@ -382,8 +444,10 @@ namespace UnityTools.SceneOptimization
             // Scene-wide problems have no objects, so a count would only confuse.
             bool hasObjects = visible.Any(i => i.objectPath.Length > 0 || i.assetPath.Length > 0);
             bool allAccepted = visible.All(i => i.accepted);
-            var title = new GUIContent((hasObjects ? g.Title + "  ·  " + visible.Count : g.Title) +
-                (allAccepted ? "  ·  " + Strings.Get("ui.acc.tag") : ""), g.checkId);
+            string titleText = (hasObjects ? g.Title + "  ·  " + visible.Count : g.Title) +
+                (allAccepted ? "  ·  " + Strings.Get("ui.acc.tag") : "");
+            string titleTip = titleText + " (" + g.checkId + ")" + (tightNote.Length > 0 ? " · " + tightNote : "");
+            var title = new GUIContent(titleText, titleTip);
             GUI.Label(new Rect(head.x + 56f, head.y + 4f, head.width - 56f, 18f), title, EditorStyles.boldLabel);
             if (Event.current.type == EventType.MouseDown && head.Contains(Event.current.mousePosition) && Event.current.mousePosition.x > head.x + 34f)
             {

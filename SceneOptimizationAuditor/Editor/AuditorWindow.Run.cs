@@ -12,6 +12,9 @@ namespace UnityTools.SceneOptimization
         // ---- run bar and the kept run (2.7.0) ----
 
         const float RunBarHeight = 36f;
+        // On a narrow window the run bar takes a second row for the run status (3.3.0):
+        // the status is never dropped just because the buttons filled the row.
+        float RunBarActualHeight { get { return position.width < 640f ? 56f : RunBarHeight; } }
 
         // The last run of the window: a window opened again or re-created by the editor shows it at once
         // (owner, 27.10.2026: "when the window loses focus, the current audit drops").
@@ -29,6 +32,11 @@ namespace UnityTools.SceneOptimization
         // The reload dropped a run that is not checked again by itself (build scenes) or whose check was cancelled.
         [SerializeField] bool dropped;
         [SerializeField] bool droppedCancelled;
+        // Unsaved budget edits survive a script reload through the window state (3.3.0):
+        // the serialized JSON of the edited budgets, cleared by Save.
+        [SerializeField] string budgetsKeptJson = "";
+        [SerializeField] bool budgetsKeptUnsaved;
+        [NonSerialized] string budgetsSavedJson = "";
         [NonSerialized] bool rerunDue;
 
         static Color BarLine { get { return EditorGUIUtility.isProSkin ? new Color(0.1f, 0.1f, 0.1f) : new Color(0.6f, 0.6f, 0.6f); } }
@@ -59,14 +67,22 @@ namespace UnityTools.SceneOptimization
             var scope = new GUIContent(Strings.Format("ui.scope.button", ScopeLabel()), Strings.Get("ui.scope.tip"));
             var dropStyle = (GUIStyle)"DropDownButton";
             // The style's size leaves no room for its arrow.
-            float scopeWidth = Mathf.Min(dropStyle.CalcSize(scope).x + 18f, Mathf.Max(80f, optRect.x - rect.x - 24f));
+            float scopeWidth = Mathf.Min(dropStyle.CalcSize(scope).x + 18f, Mathf.Max(120f, optRect.x - rect.x - 24f));
             var scopeRect = new Rect(rect.x + 8f, rect.y + 8f, scopeWidth, 20f);
             if (EditorGUI.DropdownButton(scopeRect, scope, FocusType.Passive, dropStyle)) ScopeMenu();
 
             var status = BarStatus();
-            var statusRect = new Rect(scopeRect.xMax + 8f, rect.y + 10f, Mathf.Max(0f, optRect.x - scopeRect.xMax - 16f), 16f);
-            // On a narrow window the status line gives way to the scope and Optimize buttons.
-            if (statusRect.width >= 90f) GUI.Label(statusRect, new GUIContent(status, status), EditorStyles.miniLabel);
+            if (rect.height > RunBarHeight + 4f)
+            {
+                // Two-row bar: scope + buttons on the first row, the run status full-width below.
+                var statusRect = new Rect(rect.x + 8f, rect.y + RunBarHeight + 2f, rect.width - 16f, 16f);
+                GUI.Label(statusRect, new GUIContent(status, status), EditorStyles.miniLabel);
+            }
+            else
+            {
+                var statusRect = new Rect(scopeRect.xMax + 8f, rect.y + 10f, Mathf.Max(0f, optRect.x - scopeRect.xMax - 16f), 16f);
+                if (statusRect.width >= 40f) GUI.Label(statusRect, new GUIContent(status, status), EditorStyles.miniLabel);
+            }
         }
 
         // "Run at 14:32 · 3.4 s", then what happened to it since.

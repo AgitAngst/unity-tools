@@ -28,6 +28,8 @@ namespace UnityTools.SceneOptimization
 
         public List<Entry> entries = new List<Entry>();
         public List<string> disabledChecks = new List<string>();
+        [NonSerialized] public bool loadBroken;
+        [NonSerialized] public string brokenBackup = "";
 
         public const string FileName = "SceneOptimizationAuditorAccepted.json";
 
@@ -46,6 +48,7 @@ namespace UnityTools.SceneOptimization
             }
             catch (Exception e)
             {
+                list.loadBroken = true;
                 Debug.LogWarning("[SceneAudit] Could not read accepted problems from " + FilePath + ": " + e.Message);
             }
             return list;
@@ -53,12 +56,14 @@ namespace UnityTools.SceneOptimization
 
         public void Save()
         {
+            var backup = StateFile.BackupBroken(FilePath, ref loadBroken);
+            if (backup.Length > 0) brokenBackup = backup;
             if (entries.Count == 0 && disabledChecks.Count == 0)
             {
-                if (File.Exists(FilePath)) File.Delete(FilePath);
+                if (File.Exists(FilePath)) { try { File.Delete(FilePath); } catch (Exception e) { Debug.LogError("[SceneAudit] Could not delete " + FilePath + ": " + e.Message); } }
                 return;
             }
-            File.WriteAllText(FilePath, JsonUtility.ToJson(this, true));
+            StateFile.WriteAtomic(FilePath, JsonUtility.ToJson(this, true));
         }
 
         public const string SceneKey = "scene:";

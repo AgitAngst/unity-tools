@@ -19,7 +19,10 @@ namespace UnityTools.SceneOptimization
         const int TabHistory = 7;
         const int GroupPageSize = 100;
         const float LabelColumn = 210f;
-        const string ShowPref = "UnityTools.SceneAudit.Show.";
+        static string ShowPref
+        {
+            get { return "UnityTools.SceneAudit.Show." + PlayerSettings.productGUID + "."; }
+        }
 
         public static readonly Color CriticalColor = new Color(0.86f, 0.27f, 0.27f);
         public static readonly Color WarningColor = new Color(0.95f, 0.72f, 0.2f);
@@ -162,6 +165,16 @@ namespace UnityTools.SceneOptimization
         void OnEnable()
         {
             budgets = VRBudgets.Load();
+            budgetsSavedJson = JsonUtility.ToJson(budgets, true);
+            if (budgetsKeptUnsaved && budgetsKeptJson.Length > 0)
+            {
+                try
+                {
+                    JsonUtility.FromJsonOverwrite(budgetsKeptJson, budgets);
+                    budgets.editsUnsaved = true;
+                }
+                catch (Exception) { budgetsKeptUnsaved = false; }
+            }
             xrPreview = XrInfo.Detect();
             for (int i = 0; i < Severities.Length; i++)
                 show[i] = EditorPrefs.GetBool(ShowPref + Severities[i], Severities[i] != Severity.Info);
@@ -216,14 +229,49 @@ namespace UnityTools.SceneOptimization
             stylesReady = true;
         }
 
+        void DrawStateBanners()
+        {
+            string broken = "";
+            if (budgets != null && (budgets.loadBroken || budgets.brokenBackup.Length > 0))
+                broken = budgets.brokenBackup.Length > 0 ? budgets.brokenBackup : VRBudgets.FilePath;
+            else if (acceptedList != null && (acceptedList.loadBroken || acceptedList.brokenBackup.Length > 0))
+                broken = acceptedList.brokenBackup.Length > 0 ? acceptedList.brokenBackup : AcceptedList.FilePath;
+            else if (history != null && (history.loadBroken || history.brokenBackup.Length > 0))
+                broken = history.brokenBackup.Length > 0 ? history.brokenBackup : history.sourcePath;
+            if (broken.Length == 0) return;
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Space(8f);
+            EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
+            if (warnIcon != null) GUILayout.Label(warnIcon, GUILayout.Width(18f), GUILayout.Height(18f));
+            GUILayout.Label(Strings.Format("ui.state.broken", broken), wrapMini);
+            EditorGUILayout.EndHorizontal();
+            GUILayout.Space(8f);
+            EditorGUILayout.EndHorizontal();
+        }
+
+        [NonSerialized] bool reloadNoticeChecked;
+
+        void CheckReloadNotice()
+        {
+            if (reloadNoticeChecked) return;
+            reloadNoticeChecked = true;
+            if (EditorPrefs.GetInt("UnityTools.SceneAudit.ReloadClosedWindow", 0) != 0)
+            {
+                EditorPrefs.SetInt("UnityTools.SceneAudit.ReloadClosedWindow", 0);
+                ShowNotification(new GUIContent(Strings.Get("ui.reload.windowClosed")));
+            }
+        }
+
         void OnGUI()
         {
             InitStyles();
+            CheckReloadNotice();
             titleContent = new GUIContent(Strings.Get("ui.title"));
             RunKeptWhenDue();
             // The tabs above, the run bar at the bottom of the window on every tab (owner, 27.10.2026).
-            GUILayout.BeginArea(new Rect(0f, 0f, position.width, Mathf.Max(0f, position.height - RunBarHeight)));
+            GUILayout.BeginArea(new Rect(0f, 0f, position.width, Mathf.Max(0f, position.height - RunBarActualHeight)));
             DrawToolbar();
+            DrawStateBanners();
             DrawTabs();
             switch (tab)
             {
@@ -259,7 +307,7 @@ namespace UnityTools.SceneOptimization
                     break;
             }
             GUILayout.EndArea();
-            DrawRunBar(new Rect(0f, position.height - RunBarHeight, position.width, RunBarHeight));
+            DrawRunBar(new Rect(0f, position.height - RunBarActualHeight, position.width, RunBarActualHeight));
         }
 
         // ---- run ----
@@ -269,7 +317,11 @@ namespace UnityTools.SceneOptimization
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
             var r = AuditScope.Run(budgets);
-            if (r == null) return;
+            if (r == null)
+            {
+                if (result != null) ShowNotification(new GUIContent(Strings.Get("ui.cancelled.run")));
+                return;
+            }
             r.seconds = watch.Elapsed.TotalSeconds;
             Show(r, false);
         }
@@ -322,7 +374,12 @@ namespace UnityTools.SceneOptimization
                 }
                 var watch = System.Diagnostics.Stopwatch.StartNew();
                 var r = AuditScope.Rerun(result, budgets);
-                if (r == null) return;
+                if (r == null)
+                {
+                    ShowNotification(new GUIContent(Strings.Get("ui.cancelled.run")));
+                    Repaint();
+                    return;
+                }
                 r.seconds = watch.Elapsed.TotalSeconds;
                 Show(r, r.parts != null);
             };
@@ -350,7 +407,7 @@ namespace UnityTools.SceneOptimization
             EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
             var safe = SafeFixes();
             var fix = new GUIContent(Strings.Format("ui.autoFix", safe.Count), Strings.Get("ui.autoFix.tip"));
-            var export = new GUIContent(Strings.Get("ui.export"), Strings.Get("ui.export.tip"));
+            var export = new GUIContent(Strings.Get("ui.export"), result == null ? Strings.Get("ui.disabled.exportNoRun") : Strings.Get("ui.export.tip"));
             var version = new GUIContent(Strings.Format("ui.version", ToolVersion.Full), Strings.Get("ui.version.tip"));
             // A row that does not fit puts the help, the version and the language on a second row.
             float row = EditorStyles.toolbarButton.CalcSize(fix).x + EditorStyles.toolbarDropDown.CalcSize(export).x +
@@ -361,6 +418,7 @@ namespace UnityTools.SceneOptimization
             if (GUILayout.Button(fix, EditorStyles.toolbarButton))
                 EditorApplication.delayCall += () => AutoFixer.Confirm(safe, AfterFix);
             EditorGUI.EndDisabledGroup();
+            if (safe.Count == 0) GUILayout.Label(Strings.Get("ui.disabled.safeZero"), EditorStyles.miniLabel);
 
             EditorGUI.BeginDisabledGroup(result == null);
             if (GUILayout.Button(export, EditorStyles.toolbarDropDown))
@@ -371,6 +429,7 @@ namespace UnityTools.SceneOptimization
                 menu.ShowAsContext();
             }
             EditorGUI.EndDisabledGroup();
+            if (result == null) GUILayout.Label(Strings.Get("ui.disabled.exportNoRun"), EditorStyles.miniLabel);
             if (wrap)
             {
                 GUILayout.FlexibleSpace();
@@ -431,9 +490,20 @@ namespace UnityTools.SceneOptimization
             EditorGUILayout.EndHorizontal();
         }
 
+        // The toolbar batch covers exactly what the list shows: severity cards, search and the
+        // accepted toggle applied (3.3.0). Hidden issues never enter even the confirmation list.
         List<AuditIssue> SafeFixes()
         {
-            return result != null ? result.issues.Where(i => !i.accepted && i.fixKind == FixKind.Safe && i.AutoFixable).ToList() : new List<AuditIssue>();
+            if (result == null) return new List<AuditIssue>();
+            return groups.Where(IsShown).SelectMany(Visible)
+                .Where(i => !i.accepted && i.fixKind == FixKind.Safe && i.AutoFixable).ToList();
+        }
+
+        int HiddenSafeCount()
+        {
+            if (result == null) return 0;
+            var visible = new HashSet<AuditIssue>(SafeFixes());
+            return result.issues.Count(i => !i.accepted && i.fixKind == FixKind.Safe && i.AutoFixable && !visible.Contains(i));
         }
 
         // ---- shared ----

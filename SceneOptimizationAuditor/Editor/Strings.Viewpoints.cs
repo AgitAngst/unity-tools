@@ -17,7 +17,7 @@ namespace UnityTools.SceneOptimization
             Add("ui.gpu.context", "GPU: {0}", "Видеокарта: {0}");
             Add("ui.gpu.context.edited", "GPU: {0}, custom thresholds", "Видеокарта: {0}, свои пороги");
             Add("ui.gpu.context.custom", "Custom thresholds", "Пороги: свои");
-            Add("ui.b.transparent", "Transparent in frame, % of screen", "Прозрачное в кадре, % экрана");
+            Add("ui.b.transparent", "Transparent layers, overdraw %", "Слои прозрачного, overdraw %");
             Add("ui.budgets.reset.tip", "Thresholds of the chosen GPU and headset (its rate and percent stay), the others back to defaults.", "Пороги выбранных видеокарты и шлема (его частота и процент остаются), остальные — по умолчанию.");
 
             // Viewpoints tab.
@@ -61,8 +61,8 @@ namespace UnityTools.SceneOptimization
             Add("ui.vp.col.dc", "Draw calls", "Draw calls");
             Add("ui.vp.col.dc.tip", "Material slots of what is seen, extra pixel light passes and shadow passes; ×2 with VR in Multi Pass or Single Pass stereo.",
                 "Слоты материалов видимого, доп. проходы pixel lights и проходы теней; ×2 при VR в stereo Multi Pass или Single Pass.");
-            Add("ui.vp.col.transparent", "Transparent", "Прозрачное");
-            Add("ui.vp.col.transparent.tip", "Share of the screen under transparent objects and particles; above 100 % means layers of overdraw.",
+            Add("ui.vp.col.transparent", "Overdraw %", "Прозрачное");
+            Add("ui.vp.col.transparent.tip", "Summed coverage of transparent objects and particles (overdraw); above 100 % means several layers over the same pixels.",
                 "Доля экрана под прозрачными объектами и частицами; больше 100 % — слои overdraw.");
             Add("ui.vp.col.dir", "Direction", "Направление");
             Add("ui.vp.col.dir.tip", "The worst direction: 0° looks along +Z, 90° along +X.", "Худшее направление: 0° — вдоль +Z, 90° — вдоль +X.");
@@ -86,7 +86,7 @@ namespace UnityTools.SceneOptimization
             Add("ui.vp.sort.dc", "Draw calls", "Draw calls");
             Add("ui.vp.heavy.tris", "{0} tris", "{0} треуг.");
             Add("ui.vp.heavy.dc", "{0} draw calls", "{0} draw calls");
-            Add("ui.vp.heavy.screen", "{0} of screen", "{0} экрана");
+            Add("ui.vp.heavy.screen", "{0} overdraw", "{0} overdraw");
             Add("ui.vp.heavy.none", "Nothing is seen in this direction.", "В этом направлении ничего не видно.");
             Add("ui.vp.mark.far", "far but LOD0", "далеко, а LOD0");
             Add("ui.vp.mark.far.tip", "Smaller than 5 % of the screen height and still drawn in full detail.", "Меньше 5 % высоты экрана, а рисуется в полной детализации.");
@@ -279,7 +279,7 @@ namespace UnityTools.SceneOptimization
             Add("ui.h.tour.slow", "Tour: slow viewpoints", "Замер: медленных точек");
             Add("ui.h.vp.dc", "Worst viewpoint: draw calls", "Худшая точка: draw calls");
             Add("ui.h.vp.tris", "Worst viewpoint: triangles", "Худшая точка: треугольники");
-            Add("ui.h.vp.transparent", "Worst viewpoint: transparent, %", "Худшая точка: прозрачное, %");
+            Add("ui.h.vp.transparent", "Worst viewpoint: transparent layers, overdraw %", "Худшая точка: слои прозрачного, overdraw %");
             Add("ui.h.vp.over", "Viewpoints over budget", "Точек сверх бюджета");
         }
     }

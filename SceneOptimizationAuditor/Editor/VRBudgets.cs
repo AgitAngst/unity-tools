@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
 
@@ -106,6 +107,10 @@ namespace UnityTools.SceneOptimization
         // Memory of the lightmaps of the loaded scenes: color, direction and shadowmask textures.
         public int lightmapMemoryWarningMB = 128;
         public int lightmapMemoryCriticalMB = 256;
+        [NonSerialized] public bool loadBroken;
+        [NonSerialized] public string brokenBackup = "";
+        [NonSerialized] public List<string> loadCorrections = new List<string>();
+        [NonSerialized] public bool editsUnsaved;
 
         public static GpuPreset FindGpu(string id)
         {
@@ -331,6 +336,51 @@ namespace UnityTools.SceneOptimization
 
         public static bool FileExists { get { return File.Exists(FilePath); } }
 
+        // Thresholds from a hand-edited file must not be zero/negative or critical below warning,
+        // and the render scale must stay in its range; every correction is named for the window (3.3.0).
+        public List<string> Validate()
+        {
+            var notes = new List<string>();
+            FixPair(ref drawCallsWarning, ref drawCallsCritical, "drawCalls", notes);
+            FixPair(ref sceneTrisWarning, ref sceneTrisCritical, "sceneTris", notes);
+            FixPair(ref objectTrisWarning, ref objectTrisCritical, "objectTris", notes);
+            FixPair(ref textureMemoryWarningMB, ref textureMemoryCriticalMB, "textureMemory", notes);
+            FixPair(ref textureSizeWarning, ref textureSizeCritical, "textureSize", notes);
+            FixPair(ref shadowLightsWarning, ref shadowLightsCritical, "shadowLights", notes);
+            FixPair(ref frameTimeWarningMs, ref frameTimeCriticalMs, "frameTime", notes);
+            FixPair(ref transparentWarningPercent, ref transparentCriticalPercent, "transparent", notes);
+            FixPair(ref lightmapMemoryWarningMB, ref lightmapMemoryCriticalMB, "lightmapMemory", notes);
+            FixSingle(ref animatorsWarning, "animators", notes);
+            FixSingle(ref skinnedTrisWarning, "skinnedTris", notes);
+            FixSingle(ref audioSourcesWarning, "audioSources", notes);
+            FixSingle(ref colliderTrisInfo, "colliderTris", notes);
+            if (renderScale < RenderScaleMin || renderScale > RenderScaleMax)
+            {
+                renderScale = Math.Max(RenderScaleMin, Math.Min(RenderScaleMax, renderScale));
+                notes.Add("renderScale");
+            }
+            return notes;
+        }
+
+        static void FixPair(ref int warning, ref int critical, string name, List<string> notes)
+        {
+            bool bad = false;
+            if (warning <= 0) { warning = 1; bad = true; }
+            if (critical < warning) { critical = warning; bad = true; }
+            if (bad) notes.Add(name);
+        }
+        static void FixPair(ref float warning, ref float critical, string name, List<string> notes)
+        {
+            bool bad = false;
+            if (warning <= 0f) { warning = 0.1f; bad = true; }
+            if (critical < warning) { critical = warning; bad = true; }
+            if (bad) notes.Add(name);
+        }
+        static void FixSingle(ref int value, string name, List<string> notes)
+        {
+            if (value <= 0) { value = 1; notes.Add(name); }
+        }
+
         public static VRBudgets Load()
         {
             var budgets = new VRBudgets();
@@ -346,15 +396,26 @@ namespace UnityTools.SceneOptimization
             }
             catch (Exception e)
             {
+                budgets.loadBroken = true;
                 Debug.LogWarning("[SceneAudit] Could not read budgets from " + FilePath + ": " + e.Message);
             }
+            budgets.loadCorrections = budgets.Validate();
+            if (budgets.loadCorrections.Count > 0)
+                Debug.LogWarning("[SceneAudit] Budgets corrected on load: " + string.Join(", ", budgets.loadCorrections.ToArray()));
             return budgets;
         }
 
         public void Save()
         {
-            File.WriteAllText(FilePath, JsonUtility.ToJson(this, true));
-            Debug.Log("[SceneAudit] Budgets saved to " + FilePath);
+            var backup = StateFile.BackupBroken(FilePath, ref loadBroken);
+            if (backup.Length > 0) brokenBackup = backup;
+            var notes = Validate();
+            if (notes.Count > 0) loadCorrections = notes;
+            if (StateFile.WriteAtomic(FilePath, JsonUtility.ToJson(this, true)))
+            {
+                editsUnsaved = false;
+                Debug.Log("[SceneAudit] Budgets saved to " + FilePath);
+            }
         }
     }
 }

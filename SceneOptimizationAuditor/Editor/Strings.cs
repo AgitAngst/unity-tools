@@ -56,9 +56,10 @@ namespace UnityTools.SceneOptimization
             {
                 return string.Format(CultureInfo.InvariantCulture, text, args);
             }
-            catch (FormatException)
+            catch (FormatException e)
             {
-                return text;
+                Debug.LogError("[SceneAudit] Bad string format for key '" + key + "': " + e.Message);
+                return text.Replace("{0}", "").Replace("{1}", "").Replace("{2}", "").Replace("{3}", "");
             }
         }
 
@@ -98,6 +99,7 @@ namespace UnityTools.SceneOptimization
             AddRecheck();
             AddZone();
             AddAutoOptimize();
+            AddSafety();
         }
 
         // A number with its noun: "{0} row|{0} rows" in English, three forms in Russian (1 · 2–4 · 5–20).
@@ -111,7 +113,8 @@ namespace UnityTools.SceneOptimization
                 form = ones == 1 && tens != 11 ? 0 : ones >= 2 && ones <= 4 && (tens < 12 || tens > 14) ? 1 : 2;
             }
             else form = n == 1 ? 0 : forms.Length - 1;
-            return string.Format(CultureInfo.InvariantCulture, forms[Math.Min(form, forms.Length - 1)], n);
+            try { return string.Format(CultureInfo.InvariantCulture, forms[Math.Min(form, forms.Length - 1)], n); }
+            catch (FormatException e) { Debug.LogError("[SceneAudit] Bad string format for key '" + key + "': " + e.Message); return forms[Math.Min(form, forms.Length - 1)]; }
         }
     }
 }

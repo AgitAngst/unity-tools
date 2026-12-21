@@ -16,8 +16,9 @@ namespace UnityTools.SceneOptimization
         static readonly Regex SetsTarget = new Regex(@"\bApplication\s*\.\s*targetFrameRate\s*=(?!=)");
         static readonly Regex SetsVSync = new Regex(@"\bQualitySettings\s*\.\s*vSyncCount\s*=(?!=)");
 
-        // What each script assigns, by path and write time: a run reads only the scripts changed since.
-        static readonly Dictionary<string, KeyValuePair<DateTime, string[]>> cache = new Dictionary<string, KeyValuePair<DateTime, string[]>>();
+        // What each script assigns, by path and a hash of its text: write time alone is not enough —
+        // a file restored from version control can keep its old mtime with new contents (9.2).
+        static readonly Dictionary<string, KeyValuePair<string, string[]>> cache = new Dictionary<string, KeyValuePair<string, string[]>>();
 
         // What the source assigns: TargetFrameRate, VSyncCount or nothing; comments do not count.
         public static string[] Assigned(string source)
@@ -36,25 +37,35 @@ namespace UnityTools.SceneOptimization
             foreach (var file in files)
             {
                 if (!File.Exists(file)) continue;
-                var time = File.GetLastWriteTimeUtc(file);
-                KeyValuePair<DateTime, string[]> known;
+                string text;
+                try { text = File.ReadAllText(file); }
+                catch (IOException) { continue; }
+                var hash = HashOf(text);
+                KeyValuePair<string, string[]> known;
                 string[] assigned;
-                if (cache.TryGetValue(file, out known) && known.Key == time) assigned = known.Value;
+                if (cache.TryGetValue(file, out known) && known.Key == hash) assigned = known.Value;
                 else
                 {
-                    try
-                    {
-                        assigned = Assigned(File.ReadAllText(file));
-                    }
-                    catch (IOException)
-                    {
-                        continue;
-                    }
-                    cache[file] = new KeyValuePair<DateTime, string[]>(time, assigned);
+                    assigned = Assigned(text);
+                    cache[file] = new KeyValuePair<string, string[]>(hash, assigned);
                 }
                 if (assigned.Length > 0) result.Add(new KeyValuePair<string, string[]>(file, assigned));
             }
             return result;
+        }
+
+        static string HashOf(string text)
+        {
+            unchecked
+            {
+                uint h = 2166136261u;
+                foreach (var c in text ?? "")
+                {
+                    h = (h ^ (uint)c) * 16777619u;
+                    h = (h ^ (uint)(c >> 8)) * 16777619u;
+                }
+                return h.ToString("x8") + ":" + (text != null ? text.Length : 0);
+            }
         }
 
         // C# scripts of the project in Assets/.

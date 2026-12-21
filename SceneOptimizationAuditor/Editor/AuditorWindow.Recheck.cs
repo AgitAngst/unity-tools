@@ -68,6 +68,12 @@ namespace UnityTools.SceneOptimization
             var r = result;
             var summary = Recheck.Run(r, rows.Where(CanRecheck).ToList(), budgets, true);
             if (summary == null) return;
+            if (summary.cancelled)
+            {
+                ShowNotification(new GUIContent(Strings.Get("ui.cancelled.recheck")));
+                Repaint();
+                return;
+            }
             if (summary.items == 0)
             {
                 ShowNotification(new GUIContent(Strings.Get("ui.rc.nothing")));

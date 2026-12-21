@@ -3,6 +3,113 @@
 Detailed history of the SceneOptimizationAuditor utility. Newest first. The build number (the fourth
 component of the version shown in the window) is the repository commit count at that commit.
 
+## 3.3.0 — safety and UX pass over the auditor (improve-auditor-safety-and-ux)
+
+### Analysis without side effects (tasks 1.x)
+
+- "Optimize scene" no longer writes anything before the preview: the viewpoint placement and
+  estimate live in an in-memory snapshot (no viewpoints file write, no history point, no result
+  replacement, no tour reset). Cancelling the analysis progress or the preview leaves the viewpoints
+  file, the tour, the history and the current Problems list byte-identical.
+- The staleness fingerprint of an unsaved analysis is computed over the snapshot plus the scene /
+  budgets / asset files; "Apply" is the explicit action that saves the analysed viewpoints file (the
+  preview says so in one line), after which the ordinary file fingerprint applies. A scene changed
+  after the analysis blocks Apply before any copy is created and before any points file is written.
+- Optimization refusals are localized (RU/EN `Strings` keys with the scene name where relevant);
+  the raw English remains only in the `[SceneAudit]` console log.
+
+### State files are never silently lost (tasks 2.x)
+
+- Budgets, accepted problems and history share one write pattern: a temporary file next to the
+  target, then replace. An interrupted save leaves the previous complete file.
+- An unreadable state file is marked on load, kept as a `.broken-<date>` copy before the first save
+  overwrites it, and named in a window banner with the copy path — the viewpoints-file pattern,
+  now everywhere.
+- Budgets are validated on load: thresholds above zero, critical not below warning, render scale
+  within 20–500; every correction is named on the Budgets tab, and Save failures surface as a dialog.
+  Unsaved budget edits are marked in the tab and survive a script reload through the window state.
+
+### No unsaved scene is ever closed silently (tasks 3.x)
+
+- Every scene-switching operation checks exactly the scenes it will close: a dirty or untitled
+  affected scene blocks with its name (Apply, rollback, build-scene runs, opening an issue's scene);
+  unrelated dirty scenes do not block. Refusal happens before anything is closed; the previous scene
+  setup is restored on every exit path.
+- A failed optimization copy keeps its folder in the session: the panel shows the path and a delete
+  action for exactly that folder (only with this session's marker), instead of silent `-2/-3` growth.
+
+### Fixes cover exactly what is visible (tasks 4.x)
+
+- The toolbar "Fix safe" batch now uses the same visibility predicate as the list (severity cards,
+  search, accepted toggle): its count equals the confirmation window's list, and hidden issues are
+  never included. A banner above the list names how many issues the filters hide, with "show hidden".
+- Applying fixes returns a per-issue outcome: the window shows "applied N of M" and lists every
+  failed or skipped fix with its reason before the re-audit replaces the list.
+- Releasing an accepted mark under a disabled check says so (the issue stays accepted because the
+  check is off, and where to turn it back on). `Strings.Format` logs a bad template with its key in
+  English instead of showing raw placeholders.
+
+### Cancellation and outcomes are visible (tasks 5.x)
+
+- Cancelling a full run, a viewpoint estimate or a quick re-check keeps the previous result and
+  says so in the window. The re-check progress bar is cancelable between categories; a cancelled
+  re-check replaces no rows.
+- A confirmation/preview window lost to a script reload announces in the main window that nothing
+  was applied.
+- Disabled actions explain themselves where relied on: CSV export without an estimate, "Fix safe"
+  with zero visible fixes, report export before any run.
+
+### Optimization preview and mesh merge (tasks 6.x)
+
+- Group toggles (all/none per operation kind), collapsible groups, preparation-only operations as
+  one aggregated row with an object count and expandable details, and every skip listed in full
+  (no first-20 cut). The lighting confirmation shows how many lighting operations are selected.
+- Mesh merge now accepts only plain leaves: no children, no components besides
+  Transform/MeshFilter/MeshRenderer, one parent and one scene; everything else is a skip with a
+  reason (children, extra component, different parents). The temporary merged object is created
+  only once at least two instances really merge.
+
+### Viewpoints staleness and honest metric names (tasks 7.x)
+
+- The shared estimate cache and the Heavy/diagnostics keys now include the scene stamp; saving a
+  scene after the estimate shows "the scene changed since the estimate" with a re-estimate action
+  instead of mixing stored counters with freshly collected objects.
+- The transparent metric is labelled as summed coverage (overdraw / transparent layers) in the
+  viewpoints table, directions, heavy entries, budgets, history and reports — values, thresholds
+  and JSON/CSV field names unchanged.
+
+### Narrow window at 560 px (tasks 8.x)
+
+- The run bar takes a second row when the status would not fit: scope, run status, Optimize and Run
+  are all readable at the 560 px minimum. Group titles are never clipped by their right-side buttons
+  (category and gain move into the title tooltip when tight).
+- The History point table has a narrow layout (date, critical, warning, note) so notes stay readable.
+  The Problems header and the optimization session panel are collapsible with the choice remembered;
+  severity-filter preferences are stored per project (`productGUID`), like the audit scope.
+
+### Hypotheses reproduced, then fixed or closed (tasks 9.x)
+
+- 9.1 Re-check counting with two rows of one check on one object: counters now match rows as queues
+  (went/left/added count rows, provenance follows the pair).
+- 9.2 The frame-rate-script cache keyed by mtime alone went stale on a same-mtime content change;
+  it now keys by a hash of the file text.
+- 9.3 Report JSON stripping was fooled by a viewpoint name containing the needle text; stripping is
+  now string-aware. Covered by a hostile-name test.
+- 9.4 CLI: `-auditFolder` combined with `-auditScene`/`-auditBuildScenes` now fails non-zero naming
+  both arguments and writes no report; a scene that cannot be audited is named and no partial report
+  is presented as complete.
+- 9.5 The re-collection price on a shared-cache miss is measured in the `safety330` test log; the
+  cache keys keep reuse within one estimate generation.
+- 9.6 The preview total sits on its own row above the buttons, so the 520x340 minimum cannot clip it.
+
+### Verification (task 10.x)
+
+- Compilation under Unity 2019.4 (`scripts\compile-check.ps1`) is clean; the affected audit test
+  steps (safety330, auto-optimize, recheck, viewpoints, scope, accepted, history, window-fields,
+  export-unit, cli-json, cli-bad-scene, fixes, frame-budget, keep-result) are green. Window
+  screenshots at 560 px and wide, RU/EN, were reviewed visually. Live-editor and headset behaviour
+  remain the owner's to verify.
+
 ## 3.2.1 — player zone position by numbers and spawn at the origin
 
 ### Numeric position, honest size labels, deterministic height (tasks 1.x–2.x)

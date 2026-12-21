@@ -32,6 +32,7 @@ namespace UnityTools.SceneOptimization
             // After a domain reload the list is gone: there is nothing left to confirm.
             if (items == null || selected == null)
             {
+                EditorPrefs.SetInt("UnityTools.SceneAudit.ReloadClosedWindow", 1);
                 Close();
                 return;
             }

@@ -185,16 +185,35 @@ namespace UnityTools.SceneOptimization
             var parts = new List<AuditResult>();
             if (!interactive)
             {
+                var failed = new List<string>();
                 foreach (var path in paths)
                 {
-                    EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
-                    if (beforeEach != null) beforeEach(path);
-                    var part = SceneAuditor.RunFullAudit(budgets, false);
-                    if (part == null) continue;
+                    AuditResult part = null;
+                    try
+                    {
+                        EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+                        var opened = SceneManager.GetSceneByPath(path);
+                        if (!opened.IsValid() || !opened.isLoaded) { failed.Add(path); continue; }
+                        if (beforeEach != null) beforeEach(path);
+                        part = SceneAuditor.RunFullAudit(budgets, false);
+                    }
+                    catch (Exception e)
+                    {
+                        Debug.LogError("[SceneAudit] Scene " + path + " could not be audited: " + e.Message);
+                        failed.Add(path);
+                        continue;
+                    }
+                    if (part == null) { failed.Add(path); continue; }
                     Tag(part);
                     Close(part);
                     if (afterEach != null) afterEach(part);
                     parts.Add(part);
+                }
+                if (failed.Count > 0)
+                {
+                    // A partial report is never presented as a complete one (9.4).
+                    Debug.LogError("[SceneAudit] Could not audit scene(s): " + string.Join(", ", failed.ToArray()) + ". No complete report was written.");
+                    return null;
                 }
                 return parts.Count > 0 ? InOrder(Merge(parts, kind), paths) : null;
             }

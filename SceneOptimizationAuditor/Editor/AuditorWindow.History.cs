@@ -255,11 +255,20 @@ namespace UnityTools.SceneOptimization
 
         void DrawPointTable(List<HistoryPoint> points)
         {
-            var columns = new[] { 22f, 22f, 118f, 46f, 52f, 46f, 86f, 60f, 62f };
-            var heads = new[] { "A", "B", Strings.Get("ui.h.col.date"), Strings.Get("ui.h.col.critical"), Strings.Get("ui.h.col.warning"),
-                Strings.Get("ui.h.col.info"), Strings.Get("ui.h.col.tris"), Strings.Get("ui.h.col.drawCalls"), Strings.Get("ui.h.col.texMem") };
-            var tips = new[] { Strings.Get("ui.h.col.a.tip"), Strings.Get("ui.h.col.b.tip"), "", Strings.Get("ui.h.critical"), Strings.Get("ui.h.warning"),
-                Strings.Get("ui.h.info"), Strings.Get("ui.budget.tris"), Strings.Get("ui.budget.drawCalls"), Strings.Get("ui.budget.texMem") };
+            // Narrow layout (3.3.0, like the scenes table): date + critical + warning + note,
+            // so the note stays readable at the 560 px minimum instead of squeezed to a dot.
+            bool narrow = position.width < 640f;
+            var columns = narrow
+                ? new[] { 22f, 22f, 104f, 52f, 58f }
+                : new[] { 22f, 22f, 118f, 46f, 52f, 46f, 86f, 60f, 62f };
+            var heads = narrow
+                ? new[] { "A", "B", Strings.Get("ui.h.col.date"), Strings.Get("ui.h.col.critical"), Strings.Get("ui.h.col.warning") }
+                : new[] { "A", "B", Strings.Get("ui.h.col.date"), Strings.Get("ui.h.col.critical"), Strings.Get("ui.h.col.warning"),
+                    Strings.Get("ui.h.col.info"), Strings.Get("ui.h.col.tris"), Strings.Get("ui.h.col.drawCalls"), Strings.Get("ui.h.col.texMem") };
+            var tips = narrow
+                ? new[] { Strings.Get("ui.h.col.a.tip"), Strings.Get("ui.h.col.b.tip"), "", Strings.Get("ui.h.critical"), Strings.Get("ui.h.warning") }
+                : new[] { Strings.Get("ui.h.col.a.tip"), Strings.Get("ui.h.col.b.tip"), "", Strings.Get("ui.h.critical"), Strings.Get("ui.h.warning"),
+                    Strings.Get("ui.h.info"), Strings.Get("ui.budget.tris"), Strings.Get("ui.budget.drawCalls"), Strings.Get("ui.budget.texMem") };
             var head = EditorGUILayout.GetControlRect();
             float hx = head.x;
             for (int c = 0; c < columns.Length; c++)
@@ -281,11 +290,13 @@ namespace UnityTools.SceneOptimization
                 x += columns[0];
                 if (GUI.Toggle(new Rect(x + 3f, rect.y + 3f, 16f, 16f), histB == i, GUIContent.none) && histB != i) histB = i;
                 x += columns[1];
-                var cells = new[]
-                {
-                    DateText(p.Time), FormatNumber(p.critical), FormatNumber(p.warning), FormatNumber(p.info),
-                    FormatNumber(p.sceneTris), FormatNumber(p.drawCalls), FormatNumber(p.textureMemoryMB)
-                };
+                var cells = narrow
+                    ? new[] { DateText(p.Time), FormatNumber(p.critical), FormatNumber(p.warning) }
+                    : new[]
+                    {
+                        DateText(p.Time), FormatNumber(p.critical), FormatNumber(p.warning), FormatNumber(p.info),
+                        FormatNumber(p.sceneTris), FormatNumber(p.drawCalls), FormatNumber(p.textureMemoryMB)
+                    };
                 for (int c = 0; c < cells.Length; c++)
                 {
                     GUI.Label(new Rect(x, rect.y + 3f, columns[c + 2], 16f), cells[c]);

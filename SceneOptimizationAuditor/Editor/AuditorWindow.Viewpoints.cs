@@ -155,7 +155,7 @@ namespace UnityTools.SceneOptimization
             var place = new GUIContent(Strings.Get("ui.vp.place"), Strings.Get("ui.vp.place.tip"));
             var measure = new GUIContent(Strings.Get("ui.vp.measure"), Strings.Get("ui.vp.measure.tip"));
             var addHere = new GUIContent(Strings.Get("ui.vp.addHere"), Strings.Get("ui.vp.addHere.tip"));
-            var csv = new GUIContent(Strings.Get("ui.lm.csv"));
+            var csv = new GUIContent(Strings.Get("ui.lm.csv"), set.HasEstimate ? "" : Strings.Get("ui.disabled.csvNoEstimate"));
             var walls = new GUIContent(Strings.Get("ui.vp.walls"), Strings.Get("ui.vp.walls.tip"));
             var onlyOver = new GUIContent(Strings.Get("ui.vp.onlyOver"));
             var zone = new GUIContent(Strings.Get("ui.vp.zone"), Strings.Get("ui.vp.zone.tip"));
@@ -204,6 +204,7 @@ namespace UnityTools.SceneOptimization
             if (GUILayout.Button(csv, button, GUILayout.ExpandWidth(false)))
                 EditorApplication.delayCall += SaveViewpointsCsv;
             EditorGUI.EndDisabledGroup();
+            if (!set.HasEstimate) GUILayout.Label(Strings.Get("ui.disabled.csvNoEstimate"), EditorStyles.miniLabel);
             GUILayout.FlexibleSpace();
             bool wallsNow = GUILayout.Toggle(vpWalls, walls, button, GUILayout.ExpandWidth(false));
             if (wallsNow != vpWalls)
@@ -751,7 +752,7 @@ namespace UnityTools.SceneOptimization
         {
             var set = vpSet;
             bool walls = set != null && set.HasEstimate ? set.estimateWalls : vpWalls;
-            var key = p.id + "|" + directionIndex + "|" + walls + "|" + (set != null ? set.estimatedAt : "") + "|" + budgets.Headset.id;
+            var key = p.id + "|" + directionIndex + "|" + walls + "|" + (set != null ? set.estimatedAt : "") + "|" + budgets.Headset.id + "|" + (set != null ? ViewpointSet.ScenesStamp(set.scenes) : "");
             if (vpDiag != null && vpDiagKey == key) return vpDiag;
             var shared = SharedCache(set);
             vpDiag = ViewpointEstimator.Diagnostics(p, directionIndex, budgets, walls, shared);
@@ -765,7 +766,7 @@ namespace UnityTools.SceneOptimization
             var estimated = set.points.Where(p => p.Estimated).ToList();
             if (estimated.Count == 0) return;
             bool walls = set.HasEstimate ? set.estimateWalls : vpWalls;
-            var key = set.estimatedAt + "|" + walls + "|" + budgets.Headset.id + "|" + set.partialAt;
+            var key = set.estimatedAt + "|" + walls + "|" + budgets.Headset.id + "|" + set.partialAt + "|" + ViewpointSet.ScenesStamp(set.scenes);
             if (vpCulprits == null || vpCulpritsKey != key)
             {
                 var shared = SharedCache(set);
@@ -870,14 +871,26 @@ namespace UnityTools.SceneOptimization
             string usedCamera;
             bool camFallback;
             ViewpointEstimator.ResolveCamera(vpSet.estimateCameraName, out usedCamera, out camFallback);
-            bool stale = vpSet.HasEstimate && (budgets.Headset.id != vpSet.estimateHeadsetId ||
+            bool stampStale = vpSet.HasEstimate && vpSet.estimateScenesStamp.Length > 0 &&
+                               vpSet.estimateScenesStamp != ViewpointSet.ScenesStamp(vpSet.scenes);
+            bool stale = stampStale || (vpSet.HasEstimate && (budgets.Headset.id != vpSet.estimateHeadsetId ||
                                                Mathf.Abs(budgets.Headset.fieldOfView - vpSet.estimateFov) > 0.01f ||
                                                QualitySnapshot.Capture().name != vpSet.estimateQuality ||
-                                               usedCamera != vpSet.estimateCamera || camFallback != vpSet.estimateFallback);
+                                               usedCamera != vpSet.estimateCamera || camFallback != vpSet.estimateFallback));
             if (vpSet.HasEstimate && vpWalls != vpSet.estimateWalls)
                 GUILayout.Label(Strings.Get("ui.vp.walls.mismatch"), wrapMini);
+            if (stampStale)
+            {
+                // Stored counters and a fresh collection must never be mixed (3.3.0): say so and stop.
+                EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
+                GUILayout.Label(Strings.Get("ui.vp.stale"), wrapMini, GUILayout.ExpandWidth(true));
+                if (GUILayout.Button(Strings.Get("ui.vp.reestimate"), EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
+                    EditorApplication.delayCall += () => EstimateViewpoints(null);
+                EditorGUILayout.EndHorizontal();
+                return;
+            }
             if (stale) GUILayout.Label(Strings.Get("ui.vp.heavyStale"), wrapMini);
-            var key = p.id + "|" + d + "|" + vpByDrawCalls + "|" + walls + "|" + vpSet.estimatedAt + "|" + budgets.Headset.id + "|" + vpSet.estimateHeadsetId;
+            var key = p.id + "|" + d + "|" + vpByDrawCalls + "|" + walls + "|" + vpSet.estimatedAt + "|" + budgets.Headset.id + "|" + vpSet.estimateHeadsetId + "|" + ViewpointSet.ScenesStamp(vpSet.scenes);
             if (vpHeavy == null || vpHeavyKey != key)
             {
                 var shared = SharedCache(vpSet);
@@ -972,7 +985,12 @@ namespace UnityTools.SceneOptimization
             {
                 EditorUtility.ClearProgressBar();
             }
-            if (!done) return;
+            if (!done)
+            {
+                ShowNotification(new GUIContent(Strings.Get("ui.cancelled.estimate")));
+                Repaint();
+                return;
+            }
             set.walls = vpWalls;
             set.Save();
             vpDiag = null;

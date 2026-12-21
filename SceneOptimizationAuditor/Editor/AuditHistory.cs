@@ -102,6 +102,9 @@ namespace UnityTools.SceneOptimization
 
         public string[] scenes = new string[0];
         public List<HistoryPoint> points = new List<HistoryPoint>();
+        [NonSerialized] public bool loadBroken;
+        [NonSerialized] public string brokenBackup = "";
+        [NonSerialized] public string sourcePath = "";
 
         public static string Folder
         {
@@ -139,15 +142,22 @@ namespace UnityTools.SceneOptimization
             }
             catch (Exception e)
             {
+                history.loadBroken = true;
+                history.sourcePath = path;
                 Debug.LogWarning("[SceneAudit] Could not read the audit history " + path + ": " + e.Message);
             }
+            history.sourcePath = path;
             return history;
         }
 
         public void Save(string path)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path));
-            File.WriteAllText(path, JsonUtility.ToJson(this, true));
+            // The history this object was loaded from may be a different file than the save target
+            // (Record loads FileFor(...)); the broken backup applies to the file actually overwritten.
+            var backup = StateFile.BackupBroken(path, ref loadBroken);
+            if (backup.Length > 0) brokenBackup = backup;
+            sourcePath = path;
+            StateFile.WriteAtomic(path, JsonUtility.ToJson(this, true));
         }
 
         // Adds the run to the history of its scenes and returns the point. Every run is a point (owner, 27.10.2026: runs of

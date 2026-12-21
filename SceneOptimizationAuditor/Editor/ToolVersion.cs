@@ -4,8 +4,8 @@ namespace UnityTools.SceneOptimization
     // Updated by scripts\stamp-version.ps1 before each commit.
     public static class ToolVersion
     {
-        public const string Version = "3.2.1";
-        public const int Build = 76;
+        public const string Version = "3.3.0";
+        public const int Build = 77;
 
         public static string Full { get { return Version + "." + Build; } }
     }

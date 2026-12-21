@@ -20,6 +20,7 @@ namespace UnityTools.SceneOptimization
         public int left;
         public int added;
         public double seconds;
+        public bool cancelled;
     }
 
     // Quick re-check of rows (2.7.0, owner, 27.10.2026: "a quick re-check of a single element, to update what I changed").
@@ -97,7 +98,7 @@ namespace UnityTools.SceneOptimization
             var title = Strings.Get("ui.title");
             try
             {
-                if (showProgress) EditorUtility.DisplayProgressBar(title, Strings.Format("ui.rc.progress", Strings.Get("ui.progress.collect")), 0f);
+                if (showProgress && EditorUtility.DisplayCancelableProgressBar(title, Strings.Format("ui.rc.progress", Strings.Get("ui.progress.collect")), 0f)) { summary.cancelled = true; return summary; }
                 var ctx = new AuditContext(budgets ?? result.budgets);
                 ctx.Collect();
 
@@ -123,8 +124,11 @@ namespace UnityTools.SceneOptimization
                 var steps = SceneAuditor.Steps();
                 for (int i = 0; i < steps.Length; i++)
                 {
-                    if (showProgress)
-                        EditorUtility.DisplayProgressBar(title, Strings.Format("ui.rc.progress", Strings.CategoryName(steps[i].Key)), (i + 1f) / (steps.Length + 1f));
+                    if (showProgress && EditorUtility.DisplayCancelableProgressBar(title, Strings.Format("ui.rc.progress", Strings.CategoryName(steps[i].Key)), (i + 1f) / (steps.Length + 1f)))
+                    {
+                        summary.cancelled = true;
+                        return summary;
+                    }
                     steps[i].Value(ctx);
                 }
 
@@ -135,24 +139,11 @@ namespace UnityTools.SceneOptimization
 
                 Func<AuditIssue, bool> replace = i => belongs(i) || gone.Any(g => SameGone(i, g));
                 var old = result.issues.Where(replace).ToList();
-                var oldKeys = new Dictionary<string, AuditIssue>();
-                foreach (var issue in old) oldKeys[Key(issue)] = issue;
                 var now = DateTime.Now;
-                var found = new HashSet<string>();
-                foreach (var issue in fresh)
-                {
-                    issue.recheckedAt = now;
-                    AuditIssue before;
-                    var key = Key(issue);
-                    if (oldKeys.TryGetValue(key, out before))
-                    {
-                        found.Add(key);
-                        issue.inScenes = before.inScenes;
-                        summary.left++;
-                    }
-                    else summary.added++;
-                }
-                summary.went = oldKeys.Keys.Count(k => !found.Contains(k));
+                foreach (var issue in fresh) issue.recheckedAt = now;
+                // Two rows of one check on one object share a key (9.1): pairs are matched as queues,
+                // so the went/left/added counters count rows, not distinct keys.
+                MatchCounts(old, fresh, out summary.went, out summary.left, out summary.added);
 
                 result.issues = Replace(result.issues, replace, fresh);
                 if (result.allIssues != null) result.allIssues = Replace(result.allIssues, replace, fresh);
@@ -217,7 +208,33 @@ namespace UnityTools.SceneOptimization
             return issue.assetPath.Length > 0 && issue.assetPath == gone.assetPath;
         }
 
-        static string Key(AuditIssue issue)
+        // Pairs old and fresh rows by key as queues; the inScenes provenance of a matched pair is kept.
+        public static void MatchCounts(List<AuditIssue> oldRows, List<AuditIssue> freshRows, out int went, out int left, out int added)
+        {
+            var queues = new Dictionary<string, Queue<AuditIssue>>();
+            foreach (var issue in oldRows)
+            {
+                Queue<AuditIssue> q;
+                var key = Key(issue);
+                if (!queues.TryGetValue(key, out q)) queues[key] = q = new Queue<AuditIssue>();
+                q.Enqueue(issue);
+            }
+            left = 0;
+            added = 0;
+            foreach (var issue in freshRows)
+            {
+                Queue<AuditIssue> q;
+                if (queues.TryGetValue(Key(issue), out q) && q.Count > 0)
+                {
+                    issue.inScenes = q.Dequeue().inScenes;
+                    left++;
+                }
+                else added++;
+            }
+            went = queues.Values.Sum(q => q.Count);
+        }
+
+        public static string Key(AuditIssue issue)
         {
             return issue.checkId + "|" + issue.scenePath + "|" + issue.objectPath + "|" + issue.assetPath + "|" + issue.settingsPath;
         }

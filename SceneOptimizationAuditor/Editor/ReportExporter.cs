@@ -556,15 +556,61 @@ namespace UnityTools.SceneOptimization
         // Removes every `"field": { ... },` block whose own object's `"flag"` is false. The flag is the
         // nearest preceding `"flag":` property of this object (field order is fixed by the DTO), searched
         // without any distance heuristic; the blocks are flat, so the next closing brace ends the block.
+        // The first index of needle at or after pos that is not inside a JSON string (9.3):
+        // an object name containing the needle text is escaped string content, never a block.
+        static int IndexOutsideString(string json, string needle, int pos)
+        {
+            bool inString = false;
+            for (int i = 0; i < json.Length; i++)
+            {
+                char c = json[i];
+                if (inString)
+                {
+                    if (c == '\\') i++;
+                    else if (c == '"') inString = false;
+                    continue;
+                }
+                if (c == '"')
+                {
+                    if (i >= pos && i + needle.Length <= json.Length &&
+                        string.CompareOrdinal(json, i, needle, 0, needle.Length) == 0) return i;
+                    inString = true;
+                }
+            }
+            return -1;
+        }
+
+        // The index just past the matching close brace, string-aware (blocks are flat in the DTO,
+        // but a string inside may still hold a brace).
+        static int BlockEnd(string json, int brace)
+        {
+            int depth = 0;
+            bool inString = false;
+            for (int i = brace; i < json.Length; i++)
+            {
+                char c = json[i];
+                if (inString)
+                {
+                    if (c == '\\') i++;
+                    else if (c == '"') inString = false;
+                    continue;
+                }
+                if (c == '"') inString = true;
+                else if (c == '{') depth++;
+                else if (c == '}' && --depth == 0) return i + 1;
+            }
+            return -1;
+        }
+
         static string StripAbsent(string json, string field, string flag)
         {
             var needle = "\"" + field + "\": {";
             int pos = 0;
             while (true)
             {
-                int start = json.IndexOf(needle, pos, StringComparison.Ordinal);
+                int start = IndexOutsideString(json, needle, pos);
                 if (start < 0) return json;
-                int close = json.IndexOf('}', start);
+                int close = BlockEnd(json, start + needle.Length - 1) - 1;
                 if (close < 0) return json;
                 if (!FlagIsFalseBefore(json, flag, start))
                 {
@@ -816,8 +862,13 @@ namespace UnityTools.SceneOptimization
                 var report = Argument(args, "-auditReport");
                 var lang = Argument(args, "-auditLang");
                 if (!string.IsNullOrEmpty(lang)) Strings.Current = lang.ToLowerInvariant() == "ru" ? Lang.Ru : Lang.En;
-                if (build) scenes = AuditScope.BuildScenePaths();
-                if ((scenes.Count == 0 && string.IsNullOrEmpty(folder)) || string.IsNullOrEmpty(report))
+                bool conflict = !string.IsNullOrEmpty(folder) && (scenes.Count > 0 || build);
+                if (build && !conflict) scenes = AuditScope.BuildScenePaths();
+                if (conflict)
+                {
+                    Debug.LogError("[SceneAudit] Conflicting arguments: -auditFolder cannot be combined with -auditScene or -auditBuildScenes. No report was written.");
+                }
+                else if ((scenes.Count == 0 && string.IsNullOrEmpty(folder)) || string.IsNullOrEmpty(report))
                 {
                     Debug.LogError("[SceneAudit] Usage: -auditScene <Assets/...unity>[,<more>] | -auditBuildScenes | -auditFolder <Assets/...> -auditReport <file.json|file.csv> [-auditLang en|ru] [-auditHistory [-auditNote <text>]] [-auditViewpoints]");
                 }

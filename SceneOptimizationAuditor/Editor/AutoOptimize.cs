@@ -207,6 +207,12 @@ namespace UnityTools.SceneOptimization
         public readonly List<AutoHotspot> hotspots = new List<AutoHotspot>();
         public string fingerprint = "";
         public string pointsFile = "";
+        // Serialized viewpoint set of the analysis (3.3.0): cancelling the preview writes nothing;
+        // Apply saves this snapshot, then the ordinary file fingerprint applies.
+        public string pointsSnapshot = "";
+        public string failKey = "";
+        public string failArg = "";
+        public string failedFolder = "";
         public string[] originalScenes = new string[0];
         public VRBudgets budgets;
         public bool failed;
@@ -388,6 +394,12 @@ namespace UnityTools.SceneOptimization
         public static string ComputeFingerprint(VRBudgets budgets, string[] scenePaths, string pointsFile,
             IEnumerable<string> assetPaths)
         {
+            return ComputeFingerprint(budgets, scenePaths, pointsFile, assetPaths, null);
+        }
+
+        static string ComputeFingerprint(VRBudgets budgets, string[] scenePaths, string pointsFile,
+            IEnumerable<string> assetPaths, string pointsHash)
+        {
             using (var sha = SHA256.Create())
             {
                 var parts = new List<string>();
@@ -409,7 +421,7 @@ namespace UnityTools.SceneOptimization
                 catch (Exception) { budgetsEffective = budgetsObject; }
                 parts.Add("budgets-effective:" + HashText(budgetsEffective));
                 parts.Add("budgets-object:" + HashText(budgetsObject));
-                parts.Add("points:" + HashFile(pointsFile));
+                parts.Add("points:" + (pointsHash != null ? pointsHash : HashFile(pointsFile)));
                 if (assetPaths != null)
                     foreach (var path in assetPaths.Where(p => !string.IsNullOrEmpty(p)).Distinct(StringComparer.Ordinal).OrderBy(p => p, StringComparer.Ordinal))
                     {
@@ -425,6 +437,22 @@ namespace UnityTools.SceneOptimization
         {
             var assets = session != null ? session.ops.SelectMany(o => o.assetPaths) : null;
             return session == null ? "" : ComputeFingerprint(session.budgets, session.originalScenes, session.pointsFile, assets);
+        }
+
+        // Fingerprint of the never-saved analysis snapshot: scene/budget/asset files as now, points
+        // from the snapshot text instead of the file. A change anywhere since the analysis is stale.
+        public static string SnapshotFingerprint(AutoOptimizeSession session)
+        {
+            if (session == null || string.IsNullOrEmpty(session.pointsSnapshot)) return SessionFingerprint(session);
+            var assets = session.ops.SelectMany(o => o.assetPaths);
+            return ComputeFingerprint(session.budgets, session.originalScenes, session.pointsFile, assets, HashText(session.pointsSnapshot));
+        }
+
+        public static bool IsStaleSnapshot(AutoOptimizeSession session)
+        {
+            if (session == null) return true;
+            if (string.IsNullOrEmpty(session.pointsSnapshot)) return IsStale(session);
+            return !string.Equals(SnapshotFingerprint(session), session.fingerprint, StringComparison.Ordinal);
         }
 
         static string HashText(string text)
@@ -463,8 +491,51 @@ namespace UnityTools.SceneOptimization
         public static bool IsStale(AutoOptimizeSession session)
         {
             if (session == null) return true;
+            if (!string.IsNullOrEmpty(session.pointsSnapshot)) return IsStaleSnapshot(session);
             var now = SessionFingerprint(session);
             return !string.Equals(now, session.fingerprint, StringComparison.Ordinal);
+        }
+
+        // Saves the analysis snapshot as the viewpoints file (Apply only, 3.3.0) and switches the
+        // session to the ordinary file fingerprint. Returns false when the snapshot is broken.
+        public static bool SavePointsSnapshot(AutoOptimizeSession session)
+        {
+            if (session == null || string.IsNullOrEmpty(session.pointsSnapshot)) return true;
+            var set = ViewpointSet.Load(session.originalScenes);
+            try
+            {
+                JsonUtility.FromJsonOverwrite(session.pointsSnapshot, set);
+                set.filePath = session.pointsFile;
+                set.Save();
+            }
+            catch (Exception e)
+            {
+                Debug.LogError("[SceneAudit] Could not save the analysed viewpoints: " + e.Message);
+                return false;
+            }
+            finally { UnityEngine.Object.DestroyImmediate(set); }
+            session.pointsSnapshot = "";
+            session.fingerprint = SessionFingerprint(session);
+            return true;
+        }
+
+        // Scenes an operation really touches (originals, and the copy when it is involved):
+        // a dirty/untitled one refuses by name; unrelated open scenes never block (3.3.0 D3).
+        public static string DirtyAffectedSceneName(IEnumerable<string> affectedPaths)
+        {
+            if (affectedPaths == null) return "";
+            var affected = new HashSet<string>(affectedPaths.Where(p => !string.IsNullOrEmpty(p)), StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < UnityEngine.SceneManagement.SceneManager.sceneCount; i++)
+            {
+                var scene = UnityEngine.SceneManagement.SceneManager.GetSceneAt(i);
+                if (!scene.IsValid() || !scene.isLoaded) continue;
+                bool touches = affected.Contains(scene.path) ||
+                    (string.IsNullOrEmpty(scene.path) && affected.Count > 0 && IsCopyScene(scene.path));
+                if (!touches) continue;
+                if (string.IsNullOrEmpty(scene.path) || scene.isDirty)
+                    return string.IsNullOrEmpty(scene.path) ? scene.name : scene.path;
+            }
+            return "";
         }
 
         // Analysis and apply refuse unsaved or untitled scenes: the copy is made from saved files.
@@ -1262,13 +1333,40 @@ namespace UnityTools.SceneOptimization
             foreach (var group in groups)
             {
                 var mergeable = new List<MeshRenderer>();
+                Transform mergeParent = null;
+                bool parentSet = false;
                 foreach (var renderer in group.Value)
                 {
-                    // Merging destroys the objects with all their components: anything carrying
-                    // physics (a collider on the object or a child) is left alone, with a reason.
+                    // Physics keeps its own recorded reason (checked first, as before 3.3.0).
                     if (renderer.GetComponentInChildren<Collider>(true) != null)
                     {
                         session.skips.Add(new AutoSkip { kind = AutoOpKind.MeshMerge, target = AuditContext.PathOf(renderer.transform), reasonKey = "ui.auto.skip.physics" });
+                        continue;
+                    }
+                    // 3.3.0: merging destroys the whole object, so only plain leaves merge:
+                    // no children, no components besides Transform/MeshFilter/MeshRenderer,
+                    // one shared parent (and scene, by the group key). The rest are skips.
+                    if (renderer.transform.childCount > 0)
+                    {
+                        session.skips.Add(new AutoSkip { kind = AutoOpKind.MeshMerge, target = AuditContext.PathOf(renderer.transform), reasonKey = "ui.auto.skip.mergeChildren" });
+                        continue;
+                    }
+                    bool extraComponent = false;
+                    foreach (var component in renderer.gameObject.GetComponents<Component>())
+                    {
+                        if (component is Transform || component is MeshFilter || component is MeshRenderer) continue;
+                        extraComponent = true;
+                        break;
+                    }
+                    if (extraComponent)
+                    {
+                        session.skips.Add(new AutoSkip { kind = AutoOpKind.MeshMerge, target = AuditContext.PathOf(renderer.transform), reasonKey = "ui.auto.skip.mergeComponent" });
+                        continue;
+                    }
+                    if (!parentSet) { mergeParent = renderer.transform.parent; parentSet = true; }
+                    else if (renderer.transform.parent != mergeParent)
+                    {
+                        session.skips.Add(new AutoSkip { kind = AutoOpKind.MeshMerge, target = AuditContext.PathOf(renderer.transform), reasonKey = "ui.auto.skip.mergeParent" });
                         continue;
                     }
                     if (HasNegativeScale(renderer.transform))
