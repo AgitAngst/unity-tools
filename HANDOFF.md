@@ -1,5 +1,7 @@
 # HANDOFF — unity-tools
 
+**Texture Atlas Builder 0.5.1** — [повторы UV, фильтрация и группировка по данным мешей](docs/texture-atlas-builder.md). Снимки на тестовых данных проверены в тёмной теме. За владельцем: светлая тема, качество повторов на своих моделях, включая фактический Standard DoubleSided, и проверка памяти. Изменение `add-texture-atlas-builder` оставлено открытым.
+
 Версия 3.4.0 (21.12.2026), номер сборки — в окне утилиты (`v3.4.0.B`, B = число коммитов). Начинать с [docs/README.md](docs/README.md); план — [SPEC.md](SPEC.md), тесты —
 [TESTPLAN.md](TESTPLAN.md).
 
