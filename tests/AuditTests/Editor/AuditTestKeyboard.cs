@@ -13,7 +13,8 @@ namespace AuditTestsEditor
     // Functional keyboard test on the real AuditorWindow (visible editor only, like WindowRuns):
     // SendEvent clicks/keys at the exact rects captured from OnGUI Repaint passes — severity
     // cards (mouse, Space, Return, KeypadEnter, Tab cycle), an info button toggle, and the
-    // delayed budget field committed by clicking Save without Return, verified in the file.
+    // budget draft field: typed text visible in the real field while the model is unchanged,
+    // then committed by one Save click without Return, verified in the model and the file.
     // Run via scripts\run-keyboard-tests.ps1. Report: reports\keyboard-live2.txt.
     public static class AuditTestKeyboard
     {
@@ -126,9 +127,26 @@ namespace AuditTestsEditor
             window.SendEvent(new Event { type = EventType.MouseUp, button = 0, mousePosition = p });
         }
 
-        static string BarDiag()
+        static bool WarnFieldFocused()
         {
-            return (string)typeof(AuditorWindow).GetField("TestBudgetBarDiag", Stat).GetValue(null);
+            return (bool)typeof(AuditorWindow).GetField("TestBudgetWarnFocused", Stat).GetValue(null);
+        }
+
+        static string FocusedNameAtField()
+        {
+            return (string)typeof(AuditorWindow).GetField("TestFocusedName", Stat).GetValue(null);
+        }
+
+        static int WarnFieldKb()
+        {
+            return (int)typeof(AuditorWindow).GetField("TestBudgetWarnKb", Stat).GetValue(null);
+        }
+
+        static string WarnFieldText()
+        {
+            // The exact string the drawCalls warning field was drawn with on the last Repaint
+            // (captured inside IntPair) — the real editable buffer, not just a focus id.
+            return (string)typeof(AuditorWindow).GetField("TestBudgetWarnText", Stat).GetValue(null);
         }
 
         // Click with the offset that actually lands (SendEvent coordinates include a title-bar
@@ -201,6 +219,35 @@ namespace AuditTestsEditor
                 {
                     log.AppendLine("FAIL stage35 timeout: warnScreen=" + BudgetWarnScreen() + " saveScreen=" + SaveScreen() + " origin=" + GuiOrigin());
                     Finish();
+                }
+                else if (stage == 36)
+                {
+                    // One Tab per editor frame: Repaint captures only refresh between frames,
+                    // so a synchronous Tab loop would read stale focus values (run28).
+                    if (WarnFieldFocused())
+                    {
+                        log.AppendLine("Tab-seek reached the field after frames=" + frames);
+                        TypingPart();
+                        stage = 37;
+                        frames = 0;
+                    }
+                    else if (frames > 900)
+                    {
+                        log.AppendLine("FAIL Tab-seek timeout: fieldFocused=False kbAtField=" + WarnFieldKb() +
+                            " focusedNameAtField='" + FocusedNameAtField() + "'");
+                        failures++;
+                        TypingPart();
+                        stage = 37;
+                        frames = 0;
+                    }
+                    else
+                    {
+                        SendKey(KeyCode.Tab, '\t', false, false);
+                    }
+                }
+                else if (stage == 37 && frames > 8)
+                {
+                    AfterTypingCheckAndSave();
                 }
                 else if (stage == 42 && frames > 6)
                 {
@@ -324,7 +371,7 @@ namespace AuditTestsEditor
 
         static void BudgetsPart()
         {
-            // --- budgets: delayed field committed by clicking Save (no Return) ---
+            // --- budgets: draft field committed by clicking Save (no Return) ---
             // Points come from GUIToScreenPoint captures inside OnGUI (scroll view + bar area
             // clips accounted for there), converted back by the captured GUI origin.
             var origin = GuiOrigin();
@@ -342,49 +389,85 @@ namespace AuditTestsEditor
             var warnField = budgets.GetType().GetField("drawCallsWarning");
             int warnBefore = (int)warnField.GetValue(budgets);
             int target = warnBefore == 777 ? 778 : 777;
-            string digits = target.ToString();
             log.AppendLine("drawCallsWarning before=" + warnBefore + " target=" + target);
 
             int focusBefore = GUIUtility.keyboardControl;
             bool landed = ClickUntil(warnRect, () => GUIUtility.keyboardControl != focusBefore && GUIUtility.keyboardControl != 0);
             Check(landed, "click lands in the drawCalls warning field");
-            SendKey(KeyCode.Home, '\0', false, false);
-            SendKey(KeyCode.End, '\0', true, false);
-            foreach (var ch in digits)
-            {
-                var key = (KeyCode)Enum.Parse(typeof(KeyCode), "Alpha" + ch);
-                SendKey(key, ch, false, false);
-            }
-            int warnMid = (int)warnField.GetValue(budgets);
-            Check(warnMid == warnBefore, "typed " + target + " not committed before focus loss (was " + warnMid + ")");
-
-            // One click (Down+Up) on Save at the exact title offset measured from the captured
-            // GUI origin. The manual BarButton takes keyboard focus on MouseDown, so the
-            // delayed field commits in the MouseUp pass before Save writes the file.
-            saveGuiPoint = saveGui;
-            saveTitleOffset = origin.y - window.position.y;
+            window.Repaint();
+            log.AppendLine("after click: fieldFocused=" + WarnFieldFocused() + " kbAtField=" + WarnFieldKb() +
+                " kbNow=" + GUIUtility.keyboardControl + " focusedNameAtField='" + FocusedNameAtField() +
+                "' fieldText='" + WarnFieldText() + "'");
             saveTarget = target;
             saveWarnField = warnField;
+            saveWarnBefore = warnBefore;
             saveBudgetsPath = VRBudgets.FilePath;
+            // Byte-exact backup of the test project's budgets file, restored after the Save
+            // checks, so the test leaves the project settings as it found them.
+            saveBackupBytes = File.Exists(VRBudgets.FilePath) ? File.ReadAllBytes(VRBudgets.FilePath) : null;
+            // The SendEvent click does not focus the field inside the scroll view in this harness
+            // (run27: focus stayed on the Problems info button). Stage 36 Tabs one per editor
+            // frame until the Repaint capture inside IntPair reports this field focused.
+            stage = 36;
+            frames = 0;
+        }
+
+        static void TypingPart()
+        {
+            string digits = saveTarget.ToString();
+            window.SendEvent(Event.KeyboardEvent("home"));
+            window.SendEvent(Event.KeyboardEvent("#end"));
+            foreach (var ch in digits)
+            {
+                // A hand-built KeyDown event reaches the field but TextEditor does not insert
+                // from it (run31); the stock KeyboardEvent factory is what real key events use.
+                window.SendEvent(Event.KeyboardEvent(ch.ToString()));
+                var drafts = (System.Collections.Generic.Dictionary<string, string>)GetField("budgetDrafts");
+                string dv;
+                log.AppendLine("typed '" + ch + "': draft=" + (drafts.TryGetValue("budget.ui.b.drawCalls.warn", out dv) ? "'" + dv + "'" : "<none>") +
+                    " focusedKey='" + GetField("budgetFocusedKey") + "' kb=" + GUIUtility.keyboardControl);
+            }
+        }
+
+        static void AfterTypingCheckAndSave()
+        {
+            // Runs a few frames after typing, so the Repaint capture of the field text is fresh:
+            // the real field must show the typed digits while the model is still untouched.
+            var budgets = GetField("budgets");
+            int warnMid = (int)saveWarnField.GetValue(budgets);
+            string digits = saveTarget.ToString();
+            log.AppendLine("after typing keys: fieldFocused=" + WarnFieldFocused() + " kb=" + WarnFieldKb() +
+                " fieldText='" + WarnFieldText() + "' model=" + warnMid);
+            Check(warnMid == saveWarnBefore, "typed " + saveTarget + " not committed before focus loss (was " + warnMid + ")");
+            Check(WarnFieldText() == digits && warnMid == saveWarnBefore,
+                "real field shows typed " + saveTarget + " while the model is still " + saveWarnBefore);
+
+            // One click (Down+Up) on Save, no Return: the draft commits on focus loss in the
+            // passes after MouseDown and explicitly before Save writes the file.
+            var origin = GuiOrigin();
+            var saveGui = SaveScreen() - origin;
+            saveGuiPoint = saveGui;
+            saveTitleOffset = origin.y - window.position.y;
             log.AppendLine("Save click at gui " + saveGui + " + title " + saveTitleOffset +
                 " kbBefore=" + GUIUtility.keyboardControl + " focusedBefore=" + GUI.GetNameOfFocusedControl());
             // Save via the same proven landing search as the other controls: Down, Repaint
-            // (the delayed field commits on the blur), Up, Repaint, per candidate offset,
+            // (the draft commits on the focus loss), Up, Repaint, per candidate offset,
             // until the in-memory value is the typed one.
             foreach (var off in new[] { saveTitleOffset, 22f, 0f, 30f, 36f })
             {
-                if ((int)warnField.GetValue(budgets) == target) break;
+                if ((int)saveWarnField.GetValue(budgets) == saveTarget) break;
                 var p = new Vector2(saveGui.x, saveGui.y + off);
                 window.SendEvent(new Event { type = EventType.MouseDown, button = 0, clickCount = 1, mousePosition = p });
                 window.Repaint();
-                int warnAfterDown = (int)warnField.GetValue(budgets);
-                string diagAfterDown = BarDiag();
+                int warnAfterDown = (int)saveWarnField.GetValue(budgets);
+                string textAfterDown = WarnFieldText();
                 window.SendEvent(new Event { type = EventType.MouseUp, button = 0, mousePosition = p });
                 window.Repaint();
                 log.AppendLine("save try off=" + off + " p=" + p + " warnAfterDown=" + warnAfterDown +
-                    " warnAfterUp=" + (int)warnField.GetValue(budgets) +
+                    " fieldAfterDown='" + textAfterDown + "'" +
+                    " warnAfterUp=" + (int)saveWarnField.GetValue(budgets) +
                     " kb=" + GUIUtility.keyboardControl + " hot=" + GUIUtility.hotControl +
-                    " focused='" + GUI.GetNameOfFocusedControl() + "' diag='" + diagAfterDown + "'");
+                    " focused='" + GUI.GetNameOfFocusedControl() + "'");
             }
             stage = 42;
             frames = 0;
@@ -394,13 +477,15 @@ namespace AuditTestsEditor
         static float saveTitleOffset;
         static int saveTarget;
         static FieldInfo saveWarnField;
+        static int saveWarnBefore;
         static string saveBudgetsPath;
+        static byte[] saveBackupBytes;
 
         static void SaveUpDone()
         {
             log.AppendLine("after Save click: keyboardControl=" + GUIUtility.keyboardControl +
                 " hotControl=" + GUIUtility.hotControl +
-                " focusedName='" + GUI.GetNameOfFocusedControl() + "' barDiag='" + BarDiag() + "'");
+                " focusedName='" + GUI.GetNameOfFocusedControl() + "' fieldText='" + WarnFieldText() + "'");
             string needle = "\"drawCallsWarning\": " + saveTarget;
             string fileText = File.Exists(saveBudgetsPath) ? File.ReadAllText(saveBudgetsPath) : "";
             Check(fileText.Contains(needle),
@@ -409,8 +494,14 @@ namespace AuditTestsEditor
             var warnAfter = (int)saveWarnField.GetValue(budgets);
             Check(warnAfter == saveTarget, "in-memory drawCallsWarning is " + saveTarget + " after Save (was " + warnAfter + ")");
 
-            // Restore baseline budgets: remove the file the test wrote.
-            try { if (File.Exists(saveBudgetsPath)) File.Delete(saveBudgetsPath); } catch (Exception) { }
+            // Restore the budgets file byte-exactly as found (or remove it if there was none),
+            // so the test project's settings are unchanged by the run.
+            try
+            {
+                if (saveBackupBytes != null) File.WriteAllBytes(saveBudgetsPath, saveBackupBytes);
+                else if (File.Exists(saveBudgetsPath)) File.Delete(saveBudgetsPath);
+            }
+            catch (Exception) { }
             stage = 4;
             frames = 0;
         }

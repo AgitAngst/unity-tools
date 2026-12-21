@@ -163,7 +163,14 @@ namespace AuditTestsEditor
             if (HasArg("-shotHelp")) Invoke("HelpForShot", Arg("-shotHelp"));
             if (HasArg("-shotStart")) Invoke("ShowStart");
             if (HasArg("-shotHistory")) SetField("histFixedOpen", true);
-            if (HasArg("-shotTrendsOpen")) { SetField("histTrendsTouched", true); SetField("histTrendsOpen", true); }
+            if (HasArg("-shotTrendsOpen"))
+            {
+                SetField("histTrendsTouched", true);
+                SetField("histTrendsOpen", true);
+                // Slight scroll so the last trend (texture memory) is fully in frame at 460 px;
+                // the list continuing below is normal scrolling, not a defect.
+                SetField("pageScroll", new Vector2(0f, 80f));
+            }
             frames = 0;
             started = EditorApplication.timeSinceStartup;
             EditorApplication.update += Tick;

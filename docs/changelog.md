@@ -61,10 +61,17 @@ of one test scene at explicitly set sizes (560×460 and 900×640), RU/EN × dark
 - Budgets: the "[Unsaved] Defaults / Save" bar is pinned at the bottom of the tab and does not scroll
   away; the unsaved notice (full text in its tooltip) sits on that bar. Unsaved-edit mechanics and
   validation are unchanged. Overview bars and the threshold table share one label column,
-  `min(210 px, 35 % of width)`.
+  `min(210 px, 35 % of width)`. Threshold fields are explicit drafts (3.4.0.83): a plain text field
+  whose buffer is kept separate from the model and applied — parsed, clamped, RU decimal comma or EN
+  point — on Enter, on focus loss, and explicitly before Save; Escape cancels, "Defaults" clears
+  drafts, and nothing is written per keystroke. (The delayed fields they replace could discard the
+  typed text without committing when Save was clicked; a functional keyboard test now proves the
+  typed value reaches the model and the file.)
 - History: at widths below 640 each point now takes two lines (date + critical/warning on top; info,
   triangles, draw calls, texture memory and the note small underneath) instead of silently dropping
-  four columns. A/B toggles carry their header tips as accessible names. Trend captions wrap instead
+  four columns. The narrow date column is measured with `CalcSize` from the widest full date plus a
+  6 px gap (3.4.0.83), so the last minute digits are no longer clipped by the Critical column.
+  A/B toggles carry their header tips as accessible names. Trend captions wrap instead
   of clipping at 560 px, and deltas now say "(better)/(worse)" in words next to the arrow and sign,
   because the good direction depends on the metric (comparison rows and trend rows).
 - Viewpoints: the points table scrolls in its own bounded area (18 % of the window height, 64–140 px)

@@ -288,8 +288,19 @@ namespace UnityTools.SceneOptimization
             // Narrow layout (3.3.0, like the scenes table): date + critical + warning + note,
             // so the note stays readable at the 560 px minimum instead of squeezed to a dot.
             bool narrow = position.width < 640f;
+            // The narrow date column is measured, not guessed: the widest full date text among
+            // the points (CalcSize in the label style the cells use) plus a gap before the
+            // critical column, so the last minutes digits are never clipped by it (3.4.0.83).
+            float narrowDate = 104f;
+            if (narrow)
+            {
+                narrowDate = 0f;
+                foreach (var p in points)
+                    narrowDate = Mathf.Max(narrowDate, GUI.skin.label.CalcSize(new GUIContent(DateText(p.Time))).x);
+                narrowDate += 6f;
+            }
             var columns = narrow
-                ? new[] { 22f, 22f, 104f, 52f, 58f }
+                ? new[] { 22f, 22f, narrowDate, 52f, 58f }
                 : new[] { 22f, 22f, 118f, 46f, 52f, 46f, 86f, 60f, 62f };
             var heads = narrow
                 ? new[] { "A", "B", Strings.Get("ui.h.col.date"), Strings.Get("ui.h.col.critical"), Strings.Get("ui.h.col.warning") }

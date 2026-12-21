@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using UnityEditor;
 using UnityEngine;
@@ -114,9 +116,132 @@ namespace UnityTools.SceneOptimization
         // The tab body scrolls; the bar with the unsaved notice, Defaults and Save is pinned at
         // the bottom of the tab area (3.4.0), like the window run bar under it.
         [NonSerialized] float budgetsTopY = 86f;
-        [NonSerialized] string budgetsBarDown = "";
-        [NonSerialized] bool budgetsBarSaveClickedPass;
-        [NonSerialized] bool budgetsBarResetClickedPass;
+
+        // Explicit budget drafts (keyboard fix): a plain TextField per threshold, its text kept
+        // in a separate buffer keyed by control name. Typing only ever changes the buffer, never
+        // the model; a draft is parsed, clamped and written to the model on Enter, on focus
+        // loss (detected at the top of the next body pass, before the pinned bar can activate),
+        // and explicitly before Save. Escape cancels the draft back to the model text.
+        [NonSerialized] readonly Dictionary<string, string> budgetDrafts = new Dictionary<string, string>();
+        [NonSerialized] string budgetFocusedKey = "";
+
+        string BudgetShownText(string name, string modelText)
+        {
+            string draft;
+            return budgetDrafts.TryGetValue(name, out draft) ? draft : modelText;
+        }
+
+        string DraftTextField(Rect rect, string name, string modelText)
+        {
+            var e = Event.current;
+            if (GUI.GetNameOfFocusedControl() == name && e.type == EventType.KeyDown)
+            {
+                if (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter)
+                {
+                    BudgetCommitDraft(name);
+                    e.Use();
+                }
+                else if (e.keyCode == KeyCode.Escape)
+                {
+                    budgetDrafts.Remove(name);
+                    if (budgetFocusedKey == name) budgetFocusedKey = "";
+                    e.Use();
+                }
+            }
+            string shown = BudgetShownText(name, modelText);
+            GUI.SetNextControlName(name);
+            // GUI.TextField, not EditorGUI.TextField: the editor variant does not apply synthetic
+            // and some real key events to its TextEditor in this window (measured: the event
+            // reaches the focused field, the returned text stays unchanged), while GUI.TextField
+            // edits normally. EditorStyles.textField keeps the editor look.
+            string edited = GUI.TextField(rect, shown, EditorStyles.textField);
+            if (edited != shown)
+            {
+                budgetDrafts[name] = edited;
+                budgetFocusedKey = name;
+            }
+            if (e.type == EventType.Repaint && GUI.GetNameOfFocusedControl() == name)
+                budgetFocusedKey = name;
+            return edited;
+        }
+
+        void BudgetCommitFocusedIfLost()
+        {
+            if (budgetFocusedKey.Length == 0) return;
+            if (GUI.GetNameOfFocusedControl() != budgetFocusedKey)
+                BudgetCommitDraft(budgetFocusedKey);
+        }
+
+        void BudgetCommitAllDrafts()
+        {
+            // Warnings before criticals, so the critical >= warning clamp sees the new warning.
+            var keys = new List<string>(budgetDrafts.Keys);
+            keys.Sort((a, b) =>
+            {
+                bool aw = a.EndsWith(".warn"), bw = b.EndsWith(".warn");
+                return aw == bw ? string.CompareOrdinal(a, b) : aw ? -1 : 1;
+            });
+            foreach (var key in keys) BudgetCommitDraft(key);
+        }
+
+        void BudgetClearDrafts()
+        {
+            budgetDrafts.Clear();
+            budgetFocusedKey = "";
+        }
+
+        static bool TryParseInt(string text, out int value)
+        {
+            return int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+        }
+
+        static bool TryParseFloat(string text, out float value)
+        {
+            if (float.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out value)) return true;
+            return float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+        }
+
+        void BudgetCommitDraft(string name)
+        {
+            string text;
+            if (!budgetDrafts.TryGetValue(name, out text)) return;
+            budgetDrafts.Remove(name);
+            if (budgetFocusedKey == name) budgetFocusedKey = "";
+            const string p = "budget.";
+            if (!name.StartsWith(p)) return;
+            var key = name.Substring(p.Length);
+            int iv;
+            float fv;
+            switch (key)
+            {
+                case "ui.b.drawCalls.warn": if (TryParseInt(text, out iv)) budgets.drawCallsWarning = Mathf.Max(0, iv); break;
+                case "ui.b.drawCalls.crit": if (TryParseInt(text, out iv)) budgets.drawCallsCritical = Mathf.Max(budgets.drawCallsWarning, iv); break;
+                case "ui.b.sceneTris.warn": if (TryParseInt(text, out iv)) budgets.sceneTrisWarning = Mathf.Max(0, iv); break;
+                case "ui.b.sceneTris.crit": if (TryParseInt(text, out iv)) budgets.sceneTrisCritical = Mathf.Max(budgets.sceneTrisWarning, iv); break;
+                case "ui.b.objectTris.warn": if (TryParseInt(text, out iv)) budgets.objectTrisWarning = Mathf.Max(0, iv); break;
+                case "ui.b.objectTris.crit": if (TryParseInt(text, out iv)) budgets.objectTrisCritical = Mathf.Max(budgets.objectTrisWarning, iv); break;
+                case "ui.b.texMem.warn": if (TryParseInt(text, out iv)) budgets.textureMemoryWarningMB = Mathf.Max(0, iv); break;
+                case "ui.b.texMem.crit": if (TryParseInt(text, out iv)) budgets.textureMemoryCriticalMB = Mathf.Max(budgets.textureMemoryWarningMB, iv); break;
+                case "ui.b.texSize.warn": if (TryParseInt(text, out iv)) budgets.textureSizeWarning = Mathf.Max(0, iv); break;
+                case "ui.b.texSize.crit": if (TryParseInt(text, out iv)) budgets.textureSizeCritical = Mathf.Max(budgets.textureSizeWarning, iv); break;
+                case "ui.b.shadowLights.warn": if (TryParseInt(text, out iv)) budgets.shadowLightsWarning = Mathf.Max(0, iv); break;
+                case "ui.b.shadowLights.crit": if (TryParseInt(text, out iv)) budgets.shadowLightsCritical = Mathf.Max(budgets.shadowLightsWarning, iv); break;
+                case "ui.b.frameTime.warn": if (TryParseFloat(text, out fv)) budgets.frameTimeWarningMs = Mathf.Max(0f, fv); break;
+                case "ui.b.frameTime.crit": if (TryParseFloat(text, out fv)) budgets.frameTimeCriticalMs = Mathf.Max(budgets.frameTimeWarningMs, fv); break;
+                case "ui.b.transparent.warn": if (TryParseInt(text, out iv)) budgets.transparentWarningPercent = Mathf.Max(0, iv); break;
+                case "ui.b.transparent.crit": if (TryParseInt(text, out iv)) budgets.transparentCriticalPercent = Mathf.Max(budgets.transparentWarningPercent, iv); break;
+                case "ui.b.lightmapMem.warn": if (TryParseInt(text, out iv)) budgets.lightmapMemoryWarningMB = Mathf.Max(0, iv); break;
+                case "ui.b.lightmapMem.crit": if (TryParseInt(text, out iv)) budgets.lightmapMemoryCriticalMB = Mathf.Max(budgets.lightmapMemoryWarningMB, iv); break;
+                case "ui.b.animators.warn": if (TryParseInt(text, out iv)) budgets.animatorsWarning = Mathf.Max(0, iv); break;
+                case "ui.b.skinnedTris.warn": if (TryParseInt(text, out iv)) budgets.skinnedTrisWarning = Mathf.Max(0, iv); break;
+                case "ui.b.audioSources.warn": if (TryParseInt(text, out iv)) budgets.audioSourcesWarning = Mathf.Max(0, iv); break;
+                case "ui.b.colliderTris.warn": if (TryParseInt(text, out iv)) budgets.colliderTrisInfo = Mathf.Max(0, iv); break;
+                case "scale":
+                    if (TryParseInt(text, out iv) && iv != budgets.renderScale)
+                        budgets.ApplyHeadset(budgets.targetHeadset, budgets.refreshRate, iv);
+                    break;
+            }
+        }
 
         void DrawBudgetsTab()
         {
@@ -128,36 +253,6 @@ namespace UnityTools.SceneOptimization
             float areaH = Mathf.Max(0f, position.height - RunBarActualHeight);
             const float barH = 40f;
             float bodyH = Mathf.Max(60f, areaH - budgetsTopY - barH);
-            // The pinned bar press is remembered before the body (outer GUI coordinates, before
-            // any nested area), and a MouseUp inside the same button as its MouseDown activates
-            // it even if the body's scroll view consumed the MouseDown before BarButton (inside
-            // its own BeginArea) could see it (keyboard-live2 FAIL).
-            budgetsBarSaveClickedPass = false;
-            budgetsBarResetClickedPass = false;
-            var barRectOuter = new Rect(0f, areaH - barH, position.width, barH);
-            var saveRectOuter = new Rect(position.width - 138f, barRectOuter.y + 8f, 130f, 24f);
-            var resetRectOuter = new Rect(saveRectOuter.x - 138f, barRectOuter.y + 8f, 130f, 24f);
-            var bev = Event.current;
-            if (bev.type == EventType.MouseDown && bev.button == 0 && barRectOuter.Contains(bev.mousePosition))
-            {
-                // No manual blur here (measured run21): clearing keyboardControl before the body
-                // makes the delayed field discard its editing text instead of committing it. The
-                // field must see this MouseDown (outside its rect, still focused) in the body pass
-                // below, which is what commits the typed value; this pre-pass only remembers which
-                // bar button the press started on, for the MouseUp activation.
-                budgetsBarDown = saveRectOuter.Contains(bev.mousePosition) ? "budget.save"
-                    : resetRectOuter.Contains(bev.mousePosition) ? "budget.reset" : "";
-                TestBudgetBarDiag = "Down mouse=" + bev.mousePosition + " save=" + saveRectOuter +
-                    " reset=" + resetRectOuter + " down=" + budgetsBarDown + " kbAtPre=" + GUIUtility.keyboardControl;
-            }
-            else if (bev.type == EventType.MouseUp && bev.button == 0 && budgetsBarDown != null && budgetsBarDown.Length > 0)
-            {
-                if (budgetsBarDown == "budget.save" && saveRectOuter.Contains(bev.mousePosition)) budgetsBarSaveClickedPass = true;
-                if (budgetsBarDown == "budget.reset" && resetRectOuter.Contains(bev.mousePosition)) budgetsBarResetClickedPass = true;
-                TestBudgetBarDiag += " | Up mouse=" + bev.mousePosition + " saveClickedPass=" + budgetsBarSaveClickedPass +
-                    " resetClickedPass=" + budgetsBarResetClickedPass;
-                budgetsBarDown = "";
-            }
             // Body and bar are explicit areas under the toolbar/tabs flow (3.4.0); the bar's
             // solid underlay covers any row the scroll view paints past its rect.
             GUILayout.BeginArea(new Rect(0f, budgetsTopY, position.width, bodyH));
@@ -180,15 +275,16 @@ namespace UnityTools.SceneOptimization
             if (budgetsUnsavedNow)
                 GUILayout.Label(new GUIContent(Strings.Get("ui.budgets.unsaved"), Strings.Get("ui.budgets.unsaved.note")), EditorStyles.boldLabel, GUILayout.ExpandWidth(false));
             GUILayout.FlexibleSpace();
-            bool resetClicked = budgetsBarResetClickedPass || BarButton("budget.reset", new GUIContent(Strings.Get("ui.budgets.reset"), Strings.Get("ui.budgets.reset.tip")), 130f);
-            // BarButton above already ran for reset; evaluate it for save too before combining,
-            // so both controls register on every pass.
-            bool saveBarClicked = BarButton("budget.save", new GUIContent(Strings.Get("ui.budgets.save")), 130f);
+            bool resetClicked = BarButton("budget.reset", new GUIContent(Strings.Get("ui.budgets.reset"), Strings.Get("ui.budgets.reset.tip")), 130f);
+            bool saveClicked = BarButton("budget.save", new GUIContent(Strings.Get("ui.budgets.save")), 130f);
             if (resetClicked)
+            {
                 budgets = VRBudgets.DefaultsFor(budgets.targetGpu, budgets.targetHeadset, budgets.refreshRate, budgets.renderScale);
-            bool saveClicked = budgetsBarSaveClickedPass || saveBarClicked;
+                BudgetClearDrafts();
+            }
             if (saveClicked)
             {
+                BudgetCommitAllDrafts();
                 bool saved;
                 try { saved = budgets.Save(); }
                 catch (System.Exception e)
@@ -214,11 +310,10 @@ namespace UnityTools.SceneOptimization
             GUILayout.EndArea();
         }
 
-        // Hand-rolled keyboard button for the pinned bar (judge round): a stock GUILayout.Button
-        // does not take keyboard focus on MouseDown, so a delayed field would commit only after
-        // Save had already written the old value. This control takes keyboard focus on
-        // MouseDown (the field blurs and commits in the next pass, before MouseUp activates
-        // Save), activates on MouseUp inside, and also on Space/Return when focused.
+        // Hand-rolled keyboard button for the pinned bar (judge round): takes keyboard focus on
+        // MouseDown, activates on MouseUp inside, and also on Space/Return when focused. Budget
+        // drafts are committed explicitly before Save (BudgetCommitAllDrafts), so activation
+        // never depends on focus quirks of the fields above.
         bool BarButton(string name, GUIContent content, float width)
         {
             var rect = GUILayoutUtility.GetRect(width, 24f, GUILayout.Width(width), GUILayout.Height(24f));
@@ -238,9 +333,6 @@ namespace UnityTools.SceneOptimization
                 }
             }
             bool clicked = false;
-            if (e.type == EventType.MouseDown || e.type == EventType.MouseUp)
-                TestBudgetBarDiag += " | BarButton " + name + " " + e.type + " rect=" + rect + " mouse=" + e.mousePosition +
-                    " hover=" + hover + " hot=" + GUIUtility.hotControl + " kb=" + GUIUtility.keyboardControl + " ctrl=" + ctrl;
             if (e.type == EventType.MouseDown && e.button == 0 && hover)
             {
                 GUIUtility.keyboardControl = ctrl;
@@ -263,6 +355,9 @@ namespace UnityTools.SceneOptimization
 
         void DrawBudgetsBody()
         {
+            // A draft whose field lost focus since the last pass (click on Save/Reset, Tab,
+            // another field) commits here, before any field or the pinned bar draws again.
+            BudgetCommitFocusedIfLost();
             // Corrections named on load and the unsaved mark (3.3.0); edits are kept in the window
             // state so a script reload brings them back still marked unsaved. The unsaved notice
             // itself moved to the pinned bar under the body (3.4.0).
@@ -386,9 +481,8 @@ namespace UnityTools.SceneOptimization
             rect = EditorGUILayout.GetControlRect();
             EditorGUI.LabelField(new Rect(rect.x, rect.y, col - 22f, rect.height), new GUIContent(Strings.Get("ui.hs.scale"), Strings.Get("ui.hs.scale.tip")));
             InfoButton(new Rect(rect.x + col - 22f, rect.y + 1f, 18f, 18f), "budgets.scale", Strings.Get("ui.hs.scale"));
-            GUI.SetNextControlName("budget.scale");
-            int scale = EditorGUI.DelayedIntField(new Rect(rect.x + col, rect.y, 70f, rect.height), budgets.renderScale);
-            if (scale != budgets.renderScale) budgets.ApplyHeadset(h.id, budgets.refreshRate, scale);
+            DraftTextField(new Rect(rect.x + col, rect.y, 70f, rect.height), "budget.scale",
+                budgets.renderScale.ToString(CultureInfo.InvariantCulture));
             InfoText("budgets.scale", "ui.hs.scale.tip");
 
             EditorGUILayout.BeginHorizontal();
@@ -472,10 +566,9 @@ namespace UnityTools.SceneOptimization
             EditorGUILayout.EndHorizontal();
         }
 
-        // Delayed fields (3.4.0 fix): the value commits on Enter/focus-out, so intermediate
-        // typing is never clamped mid-edit (critical >= warning applies to the committed
-        // value). Clicking Save first loses the field focus, which commits the value in the
-        // same pass — Save then writes the new number. Names keep focus stable across the
+        // Explicit draft fields: typing changes only the draft buffer (DraftTextField), the
+        // model changes on commit (Enter, focus loss, or before Save), where parsing and the
+        // clamps (warning >= 0, critical >= warning) apply. Names keep focus stable across the
         // conditional labels and ⓘ blocks around these rows.
         void IntPair(string key, ref int warning, ref int critical)
         {
@@ -483,16 +576,18 @@ namespace UnityTools.SceneOptimization
             float col = BudgetColumn(rect.width);
             float column = (rect.width - col) / 2f;
             EditorGUI.LabelField(new Rect(rect.x, rect.y, col, rect.height), Strings.Get(key));
-            GUI.SetNextControlName("budget." + key + ".warn");
             var warnRect = new Rect(rect.x + col, rect.y, column - 4f, rect.height);
-            warning = Mathf.Max(0, EditorGUI.DelayedIntField(warnRect, warning));
+            string warnShown = DraftTextField(warnRect, "budget." + key + ".warn", warning.ToString(CultureInfo.InvariantCulture));
             if (Event.current.type == EventType.Repaint && key == "ui.b.drawCalls")
             {
                 TestBudgetWarnRect = warnRect;
                 TestBudgetWarnScreen = GUIUtility.GUIToScreenPoint(warnRect.center);
+                TestBudgetWarnText = warnShown;
+                TestBudgetWarnFocused = GUI.GetNameOfFocusedControl() == "budget." + key + ".warn";
+                TestBudgetWarnKb = GUIUtility.keyboardControl;
+                TestFocusedName = GUI.GetNameOfFocusedControl();
             }
-            GUI.SetNextControlName("budget." + key + ".crit");
-            critical = Mathf.Max(warning, EditorGUI.DelayedIntField(new Rect(rect.x + col + column, rect.y, column - 4f, rect.height), critical));
+            DraftTextField(new Rect(rect.x + col + column, rect.y, column - 4f, rect.height), "budget." + key + ".crit", critical.ToString(CultureInfo.InvariantCulture));
         }
 
         void FloatPair(string key, ref float warning, ref float critical)
@@ -501,10 +596,8 @@ namespace UnityTools.SceneOptimization
             float col = BudgetColumn(rect.width);
             float column = (rect.width - col) / 2f;
             EditorGUI.LabelField(new Rect(rect.x, rect.y, col, rect.height), Strings.Get(key));
-            GUI.SetNextControlName("budget." + key + ".warn");
-            warning = Mathf.Max(0f, EditorGUI.DelayedFloatField(new Rect(rect.x + col, rect.y, column - 4f, rect.height), warning));
-            GUI.SetNextControlName("budget." + key + ".crit");
-            critical = Mathf.Max(warning, EditorGUI.DelayedFloatField(new Rect(rect.x + col + column, rect.y, column - 4f, rect.height), critical));
+            DraftTextField(new Rect(rect.x + col, rect.y, column - 4f, rect.height), "budget." + key + ".warn", warning.ToString(CultureInfo.CurrentCulture));
+            DraftTextField(new Rect(rect.x + col + column, rect.y, column - 4f, rect.height), "budget." + key + ".crit", critical.ToString(CultureInfo.CurrentCulture));
         }
 
         void IntSingle(string key, ref int value)
@@ -513,8 +606,7 @@ namespace UnityTools.SceneOptimization
             float col = BudgetColumn(rect.width);
             float column = (rect.width - col) / 2f;
             EditorGUI.LabelField(new Rect(rect.x, rect.y, col, rect.height), Strings.Get(key));
-            GUI.SetNextControlName("budget." + key + ".warn");
-            value = Mathf.Max(0, EditorGUI.DelayedIntField(new Rect(rect.x + col, rect.y, column - 4f, rect.height), value));
+            DraftTextField(new Rect(rect.x + col, rect.y, column - 4f, rect.height), "budget." + key + ".warn", value.ToString(CultureInfo.InvariantCulture));
         }
     }
 }

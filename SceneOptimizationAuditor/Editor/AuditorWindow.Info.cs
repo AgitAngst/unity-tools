@@ -65,7 +65,10 @@ namespace UnityTools.SceneOptimization
         internal static Vector2 TestGuiOriginScreen;
         internal static Vector2 TestBudgetWarnScreen;
         internal static Vector2 TestSaveScreen;
-        internal static string TestBudgetBarDiag = "";
+        internal static string TestBudgetWarnText = "";
+        internal static bool TestBudgetWarnFocused;
+        internal static int TestBudgetWarnKb;
+        internal static string TestFocusedName = "";
 
         // A hand-rolled keyboard-focusable button (judge round): GUI.Button/GUI.Toggle register
         // as passive controls in this editor — a click does not reliably take keyboard focus
