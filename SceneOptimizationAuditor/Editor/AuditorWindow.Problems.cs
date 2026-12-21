@@ -243,6 +243,23 @@ namespace UnityTools.SceneOptimization
             return acceptedList;
         }
 
+        // A failed state save keeps the file on disk authoritative: reload it, re-apply its marks
+        // to the shown rows (the in-memory change is undone) and say so in the window.
+        void AcceptedSaveFailed()
+        {
+            acceptedList = AcceptedList.Load();
+            if (result != null) acceptedList.Apply(result.issues);
+            ListChanged();
+            EditorUtility.DisplayDialog(Strings.Get("ui.title"),
+                Strings.Format("ui.state.saveError", AcceptedList.FilePath), Strings.Get("ui.fix.ok"));
+        }
+
+        void StateSaveFailed(string path)
+        {
+            EditorUtility.DisplayDialog(Strings.Get("ui.title"),
+                Strings.Format("ui.state.saveError", path), Strings.Get("ui.fix.ok"));
+        }
+
         void DrawSelectionBar()
         {
             if (picked.Count == 0) return;
@@ -292,9 +309,10 @@ namespace UnityTools.SceneOptimization
             EditorGUI.BeginDisabledGroup(toAccept.Count == 0);
             if (GUILayout.Button(new GUIContent(Strings.Format("ui.acc.mark", toAccept.Count), Strings.Get("ui.acc.mark.tip")), GUILayout.ExpandWidth(false)))
             {
-                Accepted().Accept(toAccept);
+                bool saved = Accepted().Accept(toAccept);
                 picked.Clear();
-                ListChanged();
+                if (!saved) AcceptedSaveFailed();
+                else ListChanged();
             }
             EditorGUI.EndDisabledGroup();
             EditorGUI.BeginDisabledGroup(toRelease.Count == 0);
@@ -302,9 +320,10 @@ namespace UnityTools.SceneOptimization
             {
                 var list = Accepted();
                 var stillDisabled = toRelease.Count(i => list.disabledChecks.Contains(i.checkId));
-                list.Release(toRelease);
+                bool saved = list.Release(toRelease);
                 picked.Clear();
-                ListChanged();
+                if (!saved) AcceptedSaveFailed();
+                else ListChanged();
                 if (stillDisabled > 0)
                     ShowNotification(new GUIContent(Strings.Get("ui.fix.releaseDisabled")));
             }
@@ -315,10 +334,16 @@ namespace UnityTools.SceneOptimization
                 if (EditorUtility.DisplayDialog(Strings.Get("ui.acc.disable.title"), Strings.Format("ui.acc.disable.ask", names),
                         Strings.Get("ui.acc.disable.yes"), Strings.Get("ui.fix.cancel")))
                 {
-                    Accepted().Disable(checks);
-                    Accepted().Apply(result.issues);
-                    picked.Clear();
-                    ListChanged();
+                    if (!Accepted().Disable(checks))
+                    {
+                        AcceptedSaveFailed();
+                    }
+                    else
+                    {
+                        Accepted().Apply(result.issues);
+                        picked.Clear();
+                        ListChanged();
+                    }
                 }
             }
             GUILayout.FlexibleSpace();

@@ -325,7 +325,16 @@ namespace UnityTools.SceneOptimization
                 EditorUtility.DisplayDialog(Strings.Get("ui.h.title"), Strings.Format("ui.h.delete.ask", DateText(p.Time)), Strings.Get("ui.h.delete"), Strings.Get("ui.fix.cancel")))
             {
                 h.points.RemoveAt(histB);
-                h.Save(historyPath);
+                if (!h.Save(historyPath))
+                {
+                    // The file on disk still holds the point: reload it instead of pretending
+                    // the deletion happened, and say so.
+                    history = AuditHistory.Load(historyPath);
+                    histA = histB = -1;
+                    noteFor = -1;
+                    StateSaveFailed(historyPath);
+                    GUIUtility.ExitGUI();
+                }
                 histA = histB = -1;
                 noteFor = -1;
                 GUIUtility.ExitGUI();
@@ -335,8 +344,15 @@ namespace UnityTools.SceneOptimization
             if (GUILayout.Button(Strings.Get("ui.h.note.save"), GUILayout.Width(130f)))
             {
                 p.note = (noteDraft ?? "").Trim();
-                h.Save(historyPath);
-                noteDraft = p.note;
+                if (h.Save(historyPath)) noteDraft = p.note;
+                else
+                {
+                    // Reload the on-disk history: the unsaved note text is discarded visibly,
+                    // memory and file agree again.
+                    history = AuditHistory.Load(historyPath);
+                    noteFor = -1;
+                    StateSaveFailed(historyPath);
+                }
             }
             EditorGUI.EndDisabledGroup();
             EditorGUILayout.EndHorizontal();

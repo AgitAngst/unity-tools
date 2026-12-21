@@ -430,6 +430,197 @@ namespace AuditTestsEditor
                 }
             }
 
+            // Same-stat rewrite through the FRESH stamp (reuse decisions bypass the TTL window):
+            // one file, same length, same mtime, one byte changed — immediately different.
+            {
+                var file = Path.Combine(Application.temporaryCachePath, "safety330-samestat.bin");
+                try
+                {
+                    var bytes = new byte[4096];
+                    for (int i = 0; i < bytes.Length; i++) bytes[i] = (byte)(i % 251);
+                    File.WriteAllBytes(file, bytes);
+                    var when = new DateTime(2026, 2, 2, 2, 2, 2, DateTimeKind.Utc);
+                    File.SetLastWriteTimeUtc(file, when);
+                    string before = ViewpointSet.ScenesStampFresh(new[] { file });
+                    bytes[2000] = (byte)(bytes[2000] ^ 0xFF);
+                    File.WriteAllBytes(file, bytes);
+                    File.SetLastWriteTimeUtc(file, when);
+                    string after = ViewpointSet.ScenesStampFresh(new[] { file });
+                    Check(before != after, "same-stat one-file rewrite changes the fresh stamp immediately");
+                }
+                finally
+                {
+                    if (File.Exists(file)) File.Delete(file);
+                }
+            }
+
+            // Backup failure: an exclusively locked broken budgets file aborts Save (false) and
+            // keeps the broken original byte-identical — never overwritten without its copy.
+            {
+                var budgetsPath = VRBudgets.FilePath;
+                string budgetsOrig = File.Exists(budgetsPath) ? File.ReadAllText(budgetsPath) : null;
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(budgetsPath));
+                    File.WriteAllText(budgetsPath, "{ locked broken budgets");
+                    var corrupt = VRBudgets.Load();
+                    bool saved;
+                    using (var locked = new FileStream(budgetsPath, FileMode.Open, FileAccess.Read, FileShare.None))
+                    {
+                        saved = corrupt.Save();
+                    }
+                    Check(!saved, "backup failure makes budgets Save return false");
+                    Check(File.ReadAllText(budgetsPath).Contains("locked broken budgets"),
+                        "aborted save kept the broken budgets file intact");
+                }
+                finally
+                {
+                    if (budgetsOrig == null) { if (File.Exists(budgetsPath)) File.Delete(budgetsPath); }
+                    else File.WriteAllText(budgetsPath, budgetsOrig);
+                }
+            }
+
+            // Rebuild after a profile switch keeps the snapshot fingerprint (never stale-by-construction).
+            {
+                var autoPath = AutoScene();
+                var autoBudgets = new VRBudgets();
+                var autoSet = AutoSet(autoPath);
+                var window = EditorWindow.CreateInstance<AutoOptimizeWindow>();
+                try
+                {
+                    var session = AutoOptimizer.Build(autoBudgets, AutoProfile.Balanced, OriginalScenes(autoPath),
+                        autoSet, AutoOptimizer.ProbeOcclusionBake());
+                    session.pointsSnapshot = JsonUtility.ToJson(autoSet, true);
+                    session.pointsFile = autoSet.filePath;
+                    session.fingerprint = AutoOptimizer.SnapshotFingerprint(session);
+                    session.profile = AutoProfile.Performance;
+                    var type = typeof(AutoOptimizeWindow);
+                    const BindingFlags F = BindingFlags.NonPublic | BindingFlags.Instance;
+                    type.GetField("session", F).SetValue(window, session);
+                    type.GetField("budgets", F).SetValue(window, autoBudgets);
+                    type.GetMethod("Rebuild", F).Invoke(window, null);
+                    Check(session.ops.Count > 0 && !AutoOptimizer.IsStale(session) &&
+                          session.fingerprint == AutoOptimizer.SnapshotFingerprint(session),
+                        "profile Rebuild keeps the snapshot fingerprint fresh (ops=" + session.ops.Count + ")");
+                }
+                finally
+                {
+                    UnityEngine.Object.DestroyImmediate(window);
+                    UnityEngine.Object.DestroyImmediate(autoSet);
+                }
+            }
+
+            // OpenCopy refusal: a dirty loaded scene blocks isolation by name, nothing opens.
+            {
+                AuditTestScene.Build("base");
+                var activeScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+                string closedPath = null;
+                foreach (var candidate in Directory.GetFiles("Assets/AuditGenerated/Scenes", "*.unity"))
+                {
+                    var assetPath = candidate.Replace('\\', '/');
+                    if (!UnityEngine.SceneManagement.SceneManager.GetSceneByPath(assetPath).isLoaded) { closedPath = assetPath; break; }
+                }
+                if (closedPath != null)
+                {
+                    EditorSceneManager.MarkSceneDirty(activeScene);
+                    var iso = new AutoOptimizeSession
+                    {
+                        budgets = new VRBudgets(),
+                        originalScenes = new[] { activeScene.path },
+                        copyScenes = new[] { closedPath }
+                    };
+                    Check(AutoOptimizeApply.FirstDirtyLoadedSceneName() == activeScene.path,
+                        "dirty loaded scene is named by the shared guard");
+                    Check(!AutoOptimizeApply.OpenCopy(iso) && iso.failKey == "ui.auto.fail.dirtyScene" && iso.failArg == activeScene.path,
+                        "OpenCopy refuses a dirty loaded scene by name");
+                    Check(!UnityEngine.SceneManagement.SceneManager.GetSceneByPath(closedPath).isLoaded,
+                        "OpenCopy refusal opened nothing");
+                    EditorSceneManager.SaveScene(activeScene);
+                }
+            }
+
+            // Isolation, exact numbers: scene B (grid meshes, a wall collider, a point light, a
+            // stereo camera, one saved viewpoint with walls on) audited alone vs additively next
+            // to a dirty scene A whose in-memory-only marker objects sit in the same frustum and
+            // wall path. Every number of B must match B alone; A stays loaded and dirty.
+            {
+                var budgets2 = new VRBudgets();
+                string pathB = NewScene("SafetyIso-B");
+                MeshObject("BGrid1", AuditTestAssets.Grid12k, new Vector3(0f, 1.7f, 5f), AuditTestAssets.Plain);
+                MeshObject("BGrid2", AuditTestAssets.Grid12k, new Vector3(2f, 1.7f, 6f), AuditTestAssets.Plain);
+                MeshObject("BGrid3", AuditTestAssets.Grid30k, new Vector3(-2f, 1.7f, 7f), AuditTestAssets.Plain);
+                Box("BWall", new Vector3(0f, 1.7f, 2.5f), new Vector3(6f, 4f, 0.3f), AuditTestAssets.Plain, true);
+                var bCam = new GameObject("Main Camera");
+                var cam = bCam.AddComponent<Camera>();
+                cam.stereoTargetEye = StereoTargetEyeMask.Both;
+                bCam.AddComponent<AudioListener>();
+                var bLight = new GameObject("BLight");
+                bLight.AddComponent<Light>().type = LightType.Point;
+                bLight.transform.position = new Vector3(0f, 2f, 3f);
+                EditorSceneManager.SaveScene(UnityEngine.SceneManagement.SceneManager.GetActiveScene());
+                var setB = ViewpointSet.Load(new[] { pathB });
+                try
+                {
+                    setB.points.Clear();
+                    setB.walls = true;
+                    var eye = setB.AddManual(new Vector3(0f, 1.7f, 0f), 0f);
+                    eye.pitch = 0f;
+                    setB.Save();
+                }
+                finally
+                {
+                    UnityEngine.Object.DestroyImmediate(setB);
+                }
+
+                EditorSceneManager.OpenScene(pathB, OpenSceneMode.Single);
+                var alone = SceneAuditor.RunFullAudit(budgets2, false);
+                long aloneTris = alone.sceneTris;
+                long aloneDc = alone.drawCallEstimate;
+                double aloneTex = alone.textureMemoryMB;
+                long aloneFrameDc = alone.frame != null ? alone.frame.drawCalls : -1;
+                long aloneFrameTris = alone.frame != null ? alone.frame.tris : -1;
+                double aloneLightMB = alone.lighting != null ? alone.lighting.MB : -1;
+                Check(aloneTris > 0 && aloneFrameDc > 0,
+                    "isolation fixture is discriminating (alone tris=" + aloneTris + ", frame dc=" + aloneFrameDc + ")");
+
+                string pathA = NewScene("SafetyIso-A");
+                MeshObject("ASeed", AuditTestAssets.Grid12k, new Vector3(9f, 9f, 9f), AuditTestAssets.Plain);
+                EditorSceneManager.SaveScene(UnityEngine.SceneManagement.SceneManager.GetActiveScene());
+                var sceneA = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+                // In-memory-only markers in A, exactly where B's frustum and wall rays look:
+                // unscoped collection would count them, scoped collection must not.
+                MeshObject("AMarker1", AuditTestAssets.Grid30k, new Vector3(0f, 1.7f, 5f), AuditTestAssets.Plain);
+                MeshObject("AMarker2", AuditTestAssets.Grid30k, new Vector3(1f, 1.7f, 6f), AuditTestAssets.Plain);
+                Box("AMarkerWall", new Vector3(0f, 1.7f, 1f), new Vector3(6f, 4f, 0.3f), AuditTestAssets.Plain, true);
+                var aLight = new GameObject("ALightMarker");
+                aLight.AddComponent<Light>().type = LightType.Point;
+                aLight.transform.position = new Vector3(0f, 2f, 4f);
+                EditorSceneManager.MarkSceneDirty(sceneA);
+                Check(UnityEngine.SceneManagement.SceneManager.GetSceneByPath(pathA).isDirty, "isolation fixture: A is dirty from its in-memory markers");
+
+                AuditResult captured = null;
+                var mergedRun = AuditScope.RunScenes(new List<string> { pathB }, budgets2, true, ScopeKind.Scenes,
+                    part => captured = part);
+                Check(mergedRun != null && captured != null, "isolation additive run returns B's part");
+                if (captured != null)
+                {
+                    long capFrameDc = captured.frame != null ? captured.frame.drawCalls : -1;
+                    long capFrameTris = captured.frame != null ? captured.frame.tris : -1;
+                    double capLightMB = captured.lighting != null ? captured.lighting.MB : -1;
+                    Check(captured.sceneTris == aloneTris && captured.drawCallEstimate == aloneDc,
+                        "isolation: B tris/draw calls match B alone (" + captured.sceneTris + "/" + aloneTris + ", " + captured.drawCallEstimate + "/" + aloneDc + ")");
+                    Check(Math.Abs(captured.textureMemoryMB - aloneTex) < 0.01,
+                        "isolation: B texture memory matches B alone (" + captured.textureMemoryMB.ToString("F2") + " vs " + aloneTex.ToString("F2") + ")");
+                    Check(capFrameDc == aloneFrameDc && capFrameTris == aloneFrameTris && capFrameDc > 0,
+                        "isolation: B frame numbers match B alone (" + capFrameDc + "/" + aloneFrameDc + " dc, " + capFrameTris + "/" + aloneFrameTris + " tris)");
+                    Check(Math.Abs(capLightMB - aloneLightMB) < 0.01,
+                        "isolation: B lightmap memory matches B alone (" + capLightMB.ToString("F2") + " vs " + aloneLightMB.ToString("F2") + ")");
+                }
+                var sceneAAfter = UnityEngine.SceneManagement.SceneManager.GetSceneByPath(pathA);
+                Check(sceneAAfter.isLoaded && sceneAAfter.isDirty, "isolation: dirty A untouched by the additive run");
+                EditorSceneManager.SaveScene(sceneA);
+            }
+
             // 9.5: price of one fresh scene collection (the shared-cache miss path).
             var watch = Stopwatch.StartNew();
             var cache = ViewpointEstimator.Collect("");

@@ -396,11 +396,24 @@ namespace UnityTools.SceneOptimization
             if (skybox != null)
                 foreach (var pair in TexturesOf(skybox)) UseOf(pair.Key).skybox = true;
 
+            // LightmapSettings is the active scene's global state: attribute only the atlases the
+            // scanned renderers actually reference, so a scoped audit never counts another scene's
+            // lightmap memory as its own (the additive-audit isolation).
             var lightmaps = LightmapSettings.lightmaps;
             if (lightmaps != null)
             {
-                foreach (var data in lightmaps)
+                var usedAtlases = new HashSet<int>();
+                foreach (var r in All<Renderer>())
                 {
+                    var mesh = r as MeshRenderer;
+                    if (mesh != null && mesh.lightmapIndex >= 0) usedAtlases.Add(mesh.lightmapIndex);
+                    var skinned = r as SkinnedMeshRenderer;
+                    if (skinned != null && skinned.lightmapIndex >= 0) usedAtlases.Add(skinned.lightmapIndex);
+                }
+                for (int i = 0; i < lightmaps.Length; i++)
+                {
+                    if (!usedAtlases.Contains(i)) continue;
+                    var data = lightmaps[i];
                     if (data == null) continue;
                     if (data.lightmapColor != null) UseOf(data.lightmapColor).lightmap = true;
                     if (data.lightmapDir != null) UseOf(data.lightmapDir).lightmap = true;

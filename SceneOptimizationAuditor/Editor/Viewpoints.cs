@@ -270,6 +270,20 @@ namespace UnityTools.SceneOptimization
 
         public static string ScenesStamp(string[] scenePaths)
         {
+            return ScenesStampInternal(scenePaths, false);
+        }
+
+        // The stamp with no TTL window: a same-stat rewrite of one file is hashed now. Reuse
+        // decisions (CacheMatches, Reusable) must use this — a 2 s blind window there would
+        // happily reuse numbers measured before the rewrite. Per-frame key building keeps the
+        // cached ScenesStamp above.
+        public static string ScenesStampFresh(string[] scenePaths)
+        {
+            return ScenesStampInternal(scenePaths, true);
+        }
+
+        static string ScenesStampInternal(string[] scenePaths, bool fresh)
+        {
             if (scenePaths == null) return "";
             var parts = new List<string>();
             foreach (var path in scenePaths)
@@ -291,7 +305,7 @@ namespace UnityTools.SceneOptimization
                 var now = DateTime.UtcNow;
                 KeyValuePair<string, DateTime> cached;
                 string part;
-                if (stampCache.TryGetValue(p, out cached) && cached.Key.StartsWith(cacheKey + ":", StringComparison.Ordinal) && now < cached.Value)
+                if (!fresh && stampCache.TryGetValue(p, out cached) && cached.Key.StartsWith(cacheKey + ":", StringComparison.Ordinal) && now < cached.Value)
                     part = cached.Key;
                 else
                 {

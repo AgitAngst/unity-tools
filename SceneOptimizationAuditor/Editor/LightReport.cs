@@ -133,7 +133,7 @@ namespace UnityTools.SceneOptimization
             foreach (var root in roots)
                 foreach (var r in root.GetComponentsInChildren<Renderer>(true))
                     if ((r is MeshRenderer || r is SkinnedMeshRenderer) && AuditContext.IsActive(r)) renderers.Add(r);
-            report.CollectAtlases();
+            report.CollectAtlases(renderers);
             report.CollectObjects(renderers);
             report.CollectSources(roots, renderers);
             report.CollectProbes(roots, renderers);
@@ -172,11 +172,23 @@ namespace UnityTools.SceneOptimization
             return Regex.Replace(name, "(?<=[a-z])(?=[A-Z])", " ");
         }
 
-        void CollectAtlases()
+        void CollectAtlases(List<Renderer> renderers)
         {
+            // LightmapSettings describes the ACTIVE scene only. A scoped report (one scene of
+            // several loaded, e.g. an additive audit) must therefore report only the atlases its
+            // own renderers reference — never every map the active scene happens to hold.
+            var used = new HashSet<int>();
+            foreach (var r in renderers)
+            {
+                var mesh = r as MeshRenderer;
+                if (mesh != null && mesh.lightmapIndex >= 0) used.Add(mesh.lightmapIndex);
+                var skinned = r as SkinnedMeshRenderer;
+                if (skinned != null && skinned.lightmapIndex >= 0) used.Add(skinned.lightmapIndex);
+            }
             var maps = LightmapSettings.lightmaps ?? new LightmapData[0];
             for (int i = 0; i < maps.Length; i++)
             {
+                if (!used.Contains(i)) continue;
                 var map = maps[i];
                 var color = map != null ? map.lightmapColor : null;
                 var atlas = new LightAtlas { index = i };

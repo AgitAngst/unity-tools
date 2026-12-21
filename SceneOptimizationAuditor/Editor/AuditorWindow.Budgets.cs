@@ -282,8 +282,8 @@ namespace UnityTools.SceneOptimization
             if (GUILayout.Button(Strings.Get("ui.acc.clearAll"), GUILayout.Width(200f)) &&
                 EditorUtility.DisplayDialog(Strings.Get("ui.acc.section"), Strings.Get("ui.acc.clearAll.ask"), Strings.Get("ui.acc.clearAll"), Strings.Get("ui.fix.cancel")))
             {
-                list.Clear();
-                if (result != null)
+                if (!list.Clear()) AcceptedSaveFailed();
+                else if (result != null)
                 {
                     list.Apply(result.issues);
                     ListChanged();
@@ -300,8 +300,8 @@ namespace UnityTools.SceneOptimization
                 GUILayout.FlexibleSpace();
                 if (GUILayout.Button(Strings.Get("ui.acc.enable"), EditorStyles.miniButton, GUILayout.Width(120f)))
                 {
-                    list.Enable(id);
-                    if (result != null)
+                    if (!list.Enable(id)) AcceptedSaveFailed();
+                    else if (result != null)
                     {
                         list.Apply(result.issues);
                         ListChanged();

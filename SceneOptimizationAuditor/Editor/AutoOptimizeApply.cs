@@ -62,7 +62,7 @@ namespace UnityTools.SceneOptimization
             {
                 session.failed = true;
                 session.failError = "Could not save the analysed viewpoints file.";
-                session.failKey = "ui.auto.fail.createCopy";
+                session.failKey = "ui.auto.fail.savePoints";
                 session.failArg = session.pointsFile;
                 return false;
             }

@@ -121,7 +121,7 @@ namespace UnityTools.SceneOptimization
             foreach (var issue in issues) issue.accepted = IsAccepted(issue);
         }
 
-        public void Accept(IEnumerable<AuditIssue> issues)
+        public bool Accept(IEnumerable<AuditIssue> issues)
         {
             foreach (var issue in issues)
             {
@@ -131,13 +131,14 @@ namespace UnityTools.SceneOptimization
                         date = DateTime.Now.ToString("yyyy-MM-dd") });
                 issue.accepted = true;
             }
-            Save();
-            Debug.Log("[SceneAudit] Accepted problems saved: " + entries.Count + " in " + FilePath);
+            bool saved = Save();
+            if (saved) Debug.Log("[SceneAudit] Accepted problems saved: " + entries.Count + " in " + FilePath);
+            return saved;
         }
 
         // Releases the per-object marks; a problem of a disabled check stays accepted until the check is enabled. Releasing
         // a scene row held by an old project-wide mark "*" removes that mark: the problem counts again in every scene.
-        public void Release(IEnumerable<AuditIssue> issues)
+        public bool Release(IEnumerable<AuditIssue> issues)
         {
             foreach (var issue in issues)
             {
@@ -145,27 +146,28 @@ namespace UnityTools.SceneOptimization
                 entries.RemoveAll(e => Matches(e, issue.checkId, key));
                 issue.accepted = disabledChecks.Contains(issue.checkId);
             }
-            Save();
+            return Save();
         }
 
-        public void Disable(IEnumerable<string> checkIds)
+        public bool Disable(IEnumerable<string> checkIds)
         {
             foreach (var id in checkIds) if (!disabledChecks.Contains(id)) disabledChecks.Add(id);
-            Save();
-            Debug.Log("[SceneAudit] Checks turned off: " + string.Join(", ", disabledChecks.ToArray()));
+            bool saved = Save();
+            if (saved) Debug.Log("[SceneAudit] Checks turned off: " + string.Join(", ", disabledChecks.ToArray()));
+            return saved;
         }
 
-        public void Enable(string checkId)
+        public bool Enable(string checkId)
         {
             disabledChecks.Remove(checkId);
-            Save();
+            return Save();
         }
 
-        public void Clear()
+        public bool Clear()
         {
             entries.Clear();
             disabledChecks.Clear();
-            Save();
+            return Save();
         }
     }
 }

@@ -176,6 +176,9 @@ namespace UnityTools.SceneOptimization
             // belongs to. CacheMatches compares all of it before the collection may be shared (fixes F1).
             public string sceneKey = "";
             public string scenesStamp = "";
+            // The exact scenes this collection was gathered from (null: every loaded scene).
+            // Scoped collections never mix another loaded scene's objects into the numbers.
+            public HashSet<UnityEngine.SceneManagement.Scene> scopeScenes;
             public string requestedCamera = "";
             public string estimatedAtKey = "";
             public readonly List<InactiveItem> inactiveItems = new List<InactiveItem>();
@@ -197,14 +200,26 @@ namespace UnityTools.SceneOptimization
 
         public static bool CacheMatches(ViewpointSet set)
         {
+            return CacheMatches(set, null);
+        }
+
+        public static bool CacheMatches(ViewpointSet set, IList<UnityEngine.SceneManagement.Scene> onlyScenes)
+        {
             if (lastCache == null || set == null || set.estimatedAt.Length == 0) return false;
             var page = set.estimateVersion ?? "";
             if (page.Length > 0 && !page.StartsWith(ToolVersion.Version + ".") && page != ToolVersion.Version) return false;
-            string stampNow = ViewpointSet.ScenesStamp(set.scenes != null && set.scenes.Length > 0 ? set.scenes : ViewpointSet.LoadedScenePaths());
+            // Reuse is a decision point: the stamp is recomputed fresh (no TTL window), and the
+            // collection must belong to exactly the scenes being measured — never to a wider set
+            // that happens to be loaded (an additive audit next to a dirty scene must not reuse
+            // numbers gathered from every loaded scene, or vice versa).
+            string[] scopedPaths = onlyScenes != null
+                ? onlyScenes.Where(s => s.IsValid()).Select(s => s.path).ToArray()
+                : (set.scenes != null && set.scenes.Length > 0 ? set.scenes : ViewpointSet.LoadedScenePaths());
+            string stampNow = ViewpointSet.ScenesStampFresh(scopedPaths);
             if (lastCache.scenesStamp != stampNow) return false;
             if (set.estimateScenesStamp.Length > 0 && lastCache.scenesStamp != set.estimateScenesStamp) return false;
             return lastCache.estimatedAtKey == set.estimatedAt &&
-                   lastCache.sceneKey == ViewpointSet.SceneKey(ViewpointSet.LoadedScenePaths()) &&
+                   lastCache.sceneKey == ViewpointSet.SceneKey(scopedPaths) &&
                    lastCache.sceneKey == ViewpointSet.SceneKey(set.scenes.Length > 0 ? set.scenes : ViewpointSet.LoadedScenePaths()) &&
                    lastCache.cameraName == (set.estimateCamera ?? "") &&
                    lastCache.requestedCamera == (set.estimateCameraName ?? "") &&
@@ -219,13 +234,58 @@ namespace UnityTools.SceneOptimization
         // camera, else the fallback (all layers, default far plane), which the caller must warn about.
         public static Camera ResolveCamera(string chosenName, out string usedName, out bool fallback)
         {
+            return ResolveCamera(chosenName, out usedName, out fallback, null);
+        }
+
+        public static Camera ResolveCamera(string chosenName, out string usedName, out bool fallback,
+            IList<UnityEngine.SceneManagement.Scene> onlyScenes)
+        {
             Camera camera = null;
             if (!string.IsNullOrEmpty(chosenName))
-                camera = ViewpointPlacer.AllActive<Camera>().FirstOrDefault(c => c.name == chosenName);
-            if (camera == null) camera = ViewpointPlacer.VrCamera();
+                camera = ActiveIn<Camera>(onlyScenes).FirstOrDefault(c => c.name == chosenName);
+            if (camera == null)
+            {
+                var stereo = ActiveIn<Camera>(onlyScenes)
+                    .Where(c => c.stereoTargetEye != StereoTargetEyeMask.None && c.targetTexture == null).ToList();
+                camera = stereo.FirstOrDefault(c => c.CompareTag("MainCamera")) ?? stereo.FirstOrDefault();
+            }
             fallback = camera == null;
             usedName = camera != null ? camera.name : "";
             return camera;
+        }
+
+        // Active components of a type in exactly the given scenes (null: every loaded scene, the
+        // historical behaviour). Used so a scoped audit never collects another scene's objects.
+        public static List<T> ActiveIn<T>(IList<UnityEngine.SceneManagement.Scene> onlyScenes) where T : Component
+        {
+            if (onlyScenes == null) return ViewpointPlacer.AllActive<T>();
+            var list = new List<T>();
+            foreach (var scene in onlyScenes)
+            {
+                if (!scene.IsValid() || !scene.isLoaded) continue;
+                foreach (var root in scene.GetRootGameObjects())
+                    foreach (var c in root.GetComponentsInChildren<T>(true))
+                        if (AuditContext.IsActive(c)) list.Add(c);
+            }
+            return list;
+        }
+
+        static List<T> EverywhereIn<T>(IList<UnityEngine.SceneManagement.Scene> onlyScenes) where T : Component
+        {
+            if (onlyScenes == null) return ViewpointPlacer.AllEverywhere<T>();
+            var list = new List<T>();
+            foreach (var scene in onlyScenes)
+            {
+                if (!scene.IsValid() || !scene.isLoaded) continue;
+                foreach (var root in scene.GetRootGameObjects())
+                    list.AddRange(root.GetComponentsInChildren<T>(true));
+            }
+            return list;
+        }
+
+        static bool InScope(ViewCache c, GameObject go)
+        {
+            return c == null || c.scopeScenes == null || go == null || c.scopeScenes.Contains(go.scene);
         }
 
         sealed class CancelState
@@ -255,7 +315,7 @@ namespace UnityTools.SceneOptimization
         // Estimates the viewpoints in the frustum of the headset of the budgets (the saved ones when none are given). The
         // callback gets the viewpoint name and the share done and returns true to stop; then the set keeps its previous
         // estimate and false comes back.
-        public static bool Estimate(ViewpointSet set, IList<Viewpoint> which, bool walls, Func<string, float, bool> cancelled, VRBudgets budgets = null, int runMode = -1)
+        public static bool Estimate(ViewpointSet set, IList<Viewpoint> which, bool walls, Func<string, float, bool> cancelled, VRBudgets budgets = null, int runMode = -1, IList<UnityEngine.SceneManagement.Scene> onlyScenes = null)
         {
             var usedBudgets = budgets ?? VRBudgets.Load();
             UseHeadset(usedBudgets.Headset);
@@ -264,7 +324,7 @@ namespace UnityTools.SceneOptimization
             {
                 shouldCancel = cancelled == null ? (Func<bool>)null : () => cancelled("Collecting scene data", 0f)
             };
-            var cache = Collect(set != null ? set.estimateCameraName : "", cancel);
+            var cache = Collect(set != null ? set.estimateCameraName : "", cancel, onlyScenes);
             if (cancel.cancelled) return false;
             if (walls) Physics.SyncTransforms();
             var results = new List<KeyValuePair<Viewpoint, List<ViewDirection>>>();
@@ -722,7 +782,9 @@ namespace UnityTools.SceneOptimization
                 if (n >= hits.Length) c.wallOverflow = true;
                 bool blocked = false;
                 for (int k = 0; k < n && !blocked; k++)
-                    if (!OwnCollider(hits[k].collider, it.root)) blocked = true;
+                    // Only colliders of the measured scenes count as walls: an unrelated loaded
+                    // scene (e.g. the dirty scene an additive audit runs next to) occludes nothing.
+                    if (!OwnCollider(hits[k].collider, it.root) && InScope(c, hits[k].collider != null ? hits[k].collider.gameObject : null)) blocked = true;
                 if (!blocked) return false;
             }
             return true;
@@ -925,7 +987,17 @@ namespace UnityTools.SceneOptimization
             return Collect(chosenCamera ?? "", null);
         }
 
+        public static ViewCache CollectScoped(string chosenCamera, IList<UnityEngine.SceneManagement.Scene> onlyScenes)
+        {
+            return Collect(chosenCamera ?? "", null, onlyScenes);
+        }
+
         static ViewCache Collect(string chosenCamera, CancelState cancel)
+        {
+            return Collect(chosenCamera, cancel, null);
+        }
+
+        static ViewCache Collect(string chosenCamera, CancelState cancel, IList<UnityEngine.SceneManagement.Scene> onlyScenes)
         {
             var c = new ViewCache();
             var quality = QualitySnapshot.Capture();
@@ -938,13 +1010,17 @@ namespace UnityTools.SceneOptimization
             c.headsetId = "";
             string usedName;
             bool fallback;
-            var vr = ResolveCamera(chosenCamera, out usedName, out fallback);
+            var vr = ResolveCamera(chosenCamera, out usedName, out fallback, onlyScenes);
+            c.scopeScenes = onlyScenes == null ? null : new HashSet<UnityEngine.SceneManagement.Scene>(onlyScenes.Where(s => s.IsValid()));
             c.cameraName = usedName;
             c.fallback = fallback;
             c.fov = FieldOfView;
             c.aspect = Aspect;
-            c.sceneKey = ViewpointSet.SceneKey(ViewpointSet.LoadedScenePaths());
-            c.scenesStamp = ViewpointSet.ScenesStamp(ViewpointSet.LoadedScenePaths());
+            var scopedPaths = onlyScenes != null
+                ? onlyScenes.Where(s => s.IsValid()).Select(s => s.path).ToArray()
+                : ViewpointSet.LoadedScenePaths();
+            c.sceneKey = ViewpointSet.SceneKey(scopedPaths);
+            c.scenesStamp = ViewpointSet.ScenesStamp(scopedPaths);
             c.requestedCamera = chosenCamera ?? "";
             if (vr != null)
             {
@@ -952,12 +1028,12 @@ namespace UnityTools.SceneOptimization
                 c.cullingMask = vr.cullingMask;
                 c.layerCull = vr.layerCullDistances;
             }
-            c.inactiveItems.AddRange(InactiveItems());
+            c.inactiveItems.AddRange(InactiveItems(onlyScenes));
             c.inactiveCount = c.inactiveItems.Count;
 
             var index = new Dictionary<Renderer, Item>();
             int seenItems = 0;
-            foreach (var r in ViewpointPlacer.AllActive<Renderer>())
+            foreach (var r in ActiveIn<Renderer>(onlyScenes))
             {
                 if (cancel != null && ++seenItems % 64 == 0 && cancel.Check()) return c;
                 int slots = SceneAuditor.SlotCount(r);
@@ -979,7 +1055,7 @@ namespace UnityTools.SceneOptimization
                 c.items.Add(item);
             }
 
-            foreach (var lodGroup in ViewpointPlacer.AllActive<LODGroup>())
+            foreach (var lodGroup in ActiveIn<LODGroup>(onlyScenes))
             {
                 if (cancel != null && cancel.Check()) return c;
                 var lods = lodGroup.GetLODs();
@@ -1005,7 +1081,7 @@ namespace UnityTools.SceneOptimization
 
             var pixelLights = new List<Light>();
             bool shadowsOn = quality.shadows != ShadowQuality.Disable;
-            foreach (var light in ViewpointPlacer.AllActive<Light>())
+            foreach (var light in ActiveIn<Light>(onlyScenes))
             {
                 if (cancel != null && cancel.Check()) return c;
                 if (light.lightmapBakeType == LightmapBakeType.Baked) continue;
@@ -1038,10 +1114,10 @@ namespace UnityTools.SceneOptimization
         // (3.1.1, task 5.1): an explicitly disabled renderer — also inside a LOD group — is excluded and
         // diagnosed inactive, while an active renderer the SceneView does not show (isVisible false in
         // Edit Mode) is collected; the collection never filters by isVisible.
-        static List<InactiveItem> InactiveItems()
+        static List<InactiveItem> InactiveItems(IList<UnityEngine.SceneManagement.Scene> onlyScenes = null)
         {
             var list = new List<InactiveItem>();
-            foreach (var r in ViewpointPlacer.AllEverywhere<Renderer>())
+            foreach (var r in EverywhereIn<Renderer>(onlyScenes))
                 if (!AuditContext.IsActive(r)) list.Add(new InactiveItem { bounds = r.bounds, obj = r.gameObject });
             return list;
         }

@@ -31,12 +31,18 @@ component of the version shown in the window) is the repository commit count at 
 
 ### No unsaved scene is ever closed silently (tasks 3.x)
 
-- Every scene-switching operation checks exactly the scenes it will close: a dirty or untitled
-  affected scene blocks with its name (Apply, rollback, build-scene runs, opening an issue's scene);
-  unrelated dirty scenes do not block. Refusal happens before anything is closed; the previous scene
-  setup is restored on every exit path.
+- Scene-switching operations never close a dirty or untitled scene silently. Apply, rollback,
+  isolation and opening an issue's scene refuse by name before anything is closed (an unrelated
+  dirty scene blocks those Single-mode opens too, because they would close it — it is named, never
+  prompted away). Build-scene runs are the exception that proves the rule: when a dirty or untitled
+  scene is loaded, closed scenes are opened additively, audited with numbers scoped to that scene
+  alone (collection, camera, lights, LOD, walls and cache reuse never count the neighbour), and
+  closed again — the dirty scene stays loaded and untouched. The previous setup/active scene is
+  restored on every exit path.
 - A failed optimization copy keeps its folder in the session: the panel shows the path and a delete
-  action for exactly that folder (only with this session's marker), instead of silent `-2/-3` growth.
+  action for exactly that folder, gated by a confirmation dialog and by an exact match with the
+  failure-time contents manifest captured when creation failed (marker alone is not enough);
+  anything added or changed since the failure refuses the delete instead of silent `-2/-3` growth.
 
 ### Fixes cover exactly what is visible (tasks 4.x)
 

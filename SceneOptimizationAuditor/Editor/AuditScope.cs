@@ -246,6 +246,10 @@ namespace UnityTools.SceneOptimization
                         var temp = EditorSceneManager.OpenScene(closed[i], OpenSceneMode.Additive);
                         try
                         {
+                            // The audited scene becomes active: LightmapSettings/RenderSettings
+                            // (global per active scene) then describe it, not the dirty neighbour.
+                            // The previous active scene is restored in the finally below.
+                            EditorSceneManager.SetActiveScene(temp);
                             if (beforeEach != null) beforeEach(closed[i]);
                             var part = SceneAuditor.RunFullAudit(budgets, false, new List<Scene> { temp }, null);
                             if (part != null)

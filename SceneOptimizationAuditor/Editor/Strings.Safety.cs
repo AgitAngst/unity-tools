@@ -6,6 +6,8 @@ namespace UnityTools.SceneOptimization
     {
         static void AddSafety()
         {
+            Add("ui.state.saveError", "Could not save {0}. The file on disk was kept; the change was undone in this window.", "Не удалось сохранить {0}. Файл на диске сохранён; изменение в окне отменено.");
+            Add("ui.auto.fail.savePoints", "Could not save the analysed viewpoints file {0}. Nothing was applied.", "Не удалось сохранить проанализированные точки обзора {0}. Ничего не применено.");
             Add("ui.state.broken", "A state file could not be read and was kept as {0}. The window works with empty data until it is fixed.", "Файл состояния не читается; его копия сохранена как {0}. Окно работает с пустыми данными, пока файл не исправят.");
             Add("ui.budgets.corrected", "Loaded budgets were corrected: {0}.", "Загруженные бюджеты исправлены: {0}.");
             Add("ui.budgets.unsaved", "Unsaved changes", "Несохранённые изменения");

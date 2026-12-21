@@ -212,12 +212,15 @@ namespace UnityTools.SceneOptimization
                         bool reused = Reusable(set, ctx, paths);
                         if (!reused)
                         {
+                            // The estimate is scoped to exactly the audited scenes: an additive
+                            // audit next to another loaded scene must not count that scene's
+                            // renderers, lights, LOD or walls into this scene's frame numbers.
                             bool ok = ViewpointEstimator.Estimate(set, set.points, set.walls,
                                 showProgress ? (Func<string, float, bool>)((name, share) =>
                                 {
                                     if (Progress(true, Strings.Format("ui.progress.frameViewpoints", name), 0.9f + 0.09f * share)) { cancelled = true; return true; }
                                     return false;
-                                }) : null, b);
+                                }) : null, b, -1, ctx.scenes);
                             if (!ok && cancelled) return false;
                             if (!ok && showProgress) return false;
                         }
@@ -278,14 +281,15 @@ namespace UnityTools.SceneOptimization
 
         // A stored estimate may be reused only on a full provenance match: same scene set (and none dirty
         // since), same walls mode, headset and field of view, quality level and estimate camera or fallback.
-        public static bool Reusable(ViewpointSet set, string[] paths, bool anyDirty, VRBudgets budgets)
+        public static bool Reusable(ViewpointSet set, string[] paths, bool anyDirty, VRBudgets budgets,
+            IList<UnityEngine.SceneManagement.Scene> onlyScenes = null)
         {
             if (set == null || !set.HasEstimate || set.points.Count == 0 || !set.points.All(p => p.Estimated)) return false;
             if (anyDirty) return false;
             if (set.estimateScenes.Length > 0 && set.estimateScenes != ViewpointSet.SceneKey(paths)) return false;
             // A scene saved after the estimate is stale even though it is no longer dirty (fixes F3):
             // the scene files' write stamps are part of the provenance.
-            if (set.estimateScenesStamp.Length > 0 && set.estimateScenesStamp != ViewpointSet.ScenesStamp(paths)) return false;
+            if (set.estimateScenesStamp.Length > 0 && set.estimateScenesStamp != ViewpointSet.ScenesStampFresh(paths)) return false;
             if (set.estimateWalls != set.walls) return false;
             // An audit run always measures per-viewpoint modes; a stored estimate made under a run-wide
             // override describes different directions and is not reused (fixes F3).
@@ -296,14 +300,14 @@ namespace UnityTools.SceneOptimization
             if (set.estimateQuality.Length > 0 && set.estimateQuality != QualitySnapshot.Capture().name) return false;
             string usedName;
             bool fallback;
-            ViewpointEstimator.ResolveCamera(set.estimateCameraName, out usedName, out fallback);
+            ViewpointEstimator.ResolveCamera(set.estimateCameraName, out usedName, out fallback, onlyScenes);
             if (usedName != (set.estimateCamera ?? "") || fallback != set.estimateFallback) return false;
             return true;
         }
 
         static bool Reusable(ViewpointSet set, AuditContext ctx, string[] paths)
         {
-            return Reusable(set, paths, ctx.scenes.Any(s => s.isDirty), ctx.budgets);
+            return Reusable(set, paths, ctx.scenes.Any(s => s.isDirty), ctx.budgets, ctx.scenes);
         }
 
         static void FrameReport(AuditContext ctx, string checkId, Category category, long value, double warning, double critical, string point)
