@@ -71,10 +71,11 @@ of one test scene at explicitly set sizes (560×460 and 900×640), RU/EN × dark
   triangles, draw calls, texture memory and the note small underneath) instead of silently dropping
   four columns. The narrow date column is measured with `CalcSize` from the widest full date plus a
   6 px gap (3.4.0.83), so the last minute digits are no longer clipped by the Critical column.
-  A/B toggles carry their header tips as accessible names. Trend captions wrap instead
+  A/B toggles carry their header tips as accessible names. At widths below 640 the trends are folded by
+  default until opened manually. Trend captions wrap instead
   of clipping at 560 px, and deltas now say "(better)/(worse)" in words next to the arrow and sign,
   because the good direction depends on the metric (comparison rows and trend rows).
-- Viewpoints: the points table scrolls in its own bounded area (18 % of the window height, 64–140 px)
+- Viewpoints: the points table scrolls in its own bounded area (10 % of the window height, 46–120 px)
   and the selected point's details plus the culprits list scroll in the pinned area under it — at
   560×460 the details header and first blocks stay visible while the table scrolls. The two-column
   threshold (720 px) and all detail content are unchanged.
